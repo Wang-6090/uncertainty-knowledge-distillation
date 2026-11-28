@@ -12,6 +12,9 @@ from scripts.audit_teacher_uncertainty_alignment import (
     minibatch_weight_diagnostics,
 )
 from scripts.audit_teacher_uncertainty_shared_encoder_ablation import calibration_metrics
+from train import freeze_encoder_parameters
+import torch
+from torch import nn
 
 
 def test_calibration_metrics_are_zero_for_correct_confident_predictions():
@@ -38,6 +41,18 @@ def test_calibration_metrics_detect_overconfident_error_and_invalid_labels():
     assert result["nll_on_incorrect_predictions"] > result["nll_on_correct_predictions"]
     with np.testing.assert_raises(ValueError):
         calibration_metrics(logits, np.asarray([0, 2]), bins=4)
+
+
+def test_freeze_encoder_freezes_only_encoder_parameters():
+    model = nn.Module()
+    model.encoder = nn.Sequential(nn.Linear(3, 4), nn.BatchNorm1d(4))
+    model.classifier = nn.Linear(4, 2)
+
+    frozen_numel = freeze_encoder_parameters(model)
+
+    assert frozen_numel == sum(p.numel() for p in model.encoder.parameters())
+    assert all(not p.requires_grad for p in model.encoder.parameters())
+    assert all(p.requires_grad for p in model.classifier.parameters())
 
 
 def test_classwise_alignment_separates_within_class_and_between_class_signals():

@@ -846,6 +846,11 @@ def build_parser():
     p.add_argument("--weight-decay", type=float, default=1e-4)
     p.add_argument("--alpha-unc", type=float, default=0.1)
     p.add_argument(
+        "--freeze-encoder",
+        action="store_true",
+        help="Freeze teacher encoder parameters and BatchNorm running statistics; train heads only.",
+    )
+    p.add_argument(
         "--alpha-rejection-known-ce",
         type=float,
         default=0.0,
@@ -3370,6 +3375,19 @@ def save_feature_rejector_artifact(
     }
 
 
+def freeze_encoder_parameters(model) -> int:
+    """Freeze an encoder module and return the number of frozen parameters."""
+    encoder = getattr(model, "encoder", None)
+    if not isinstance(encoder, torch.nn.Module):
+        raise ValueError("freeze-encoder requires a model with an encoder module")
+    parameters = list(encoder.parameters())
+    if not parameters:
+        raise ValueError("cannot freeze an encoder with no parameters")
+    for parameter in parameters:
+        parameter.requires_grad_(False)
+    return sum(parameter.numel() for parameter in parameters)
+
+
 def build_encoder_optimizer_groups(encoder, base_lr: float, layer_decay: float = 1.0):
     """Build optional layer-wise LR groups without changing the default path."""
     if not 0.0 < layer_decay <= 1.0:
@@ -3897,6 +3915,9 @@ def fit_teacher(args):
         rejection_feature_dim=args.rejection_feature_dim,
         structure_feature_dim=args.structure_feature_dim,
     ).to(device)
+    if args.freeze_encoder:
+        freeze_encoder_parameters(model)
+        args.freeze_bn_stats = True
     optim = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
     best_acc = -1.0
     best_state = None
