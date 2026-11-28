@@ -9658,3 +9658,17 @@ seed `2180` 的 fresh semantic-hard CIFAR-100 60/40 screening 完成，三臂为
 为检验冻结 teacher 的验证集优势能否传给学生，完成三臂 known-only 对照：CE-only、微调 teacher 的 standard-KD、冻结 encoder teacher 的 standard-KD。三臂共用 semantic-hard CIFAR-100 60/40 seed `2184`、27,000 known-train、3,000 known-validation、ResNet-18、4 epochs、相同初始化/数据顺序/优化器和 known-accuracy checkpoint 规则；所有其他 student auxiliary loss、feature KD、uncertainty-KD、拒识 KD 和 matched discovery pool 均关闭。teacher 不重训，runner 记录并校验两个 teacher checkpoint 的 SHA-256。未知/test 数据没有用于训练或选择，结果文件和训练目录在 gitignored 的 `analysis/team_a_frozen_encoder_student_transfer_20261128_s2184.json` 与 `runs/team_a_frozen_encoder_student_transfer_20261128_s2184_*`。
 
 冻结 teacher KD 相对微调 teacher KD：known-validation accuracy `+0.83 pp`（`72.27%→73.10%`），NLL `-0.0408`（`0.9478→0.9070`）；但相对 CE-only 仍为 accuracy `-1.87 pp`、NLL `+0.0593`，promotion gate 失败。几何相对 CE 的变化为类内余弦距离 `+0.0140`、between/total scatter `-0.0383`，不是表征整体改善。机制审计显示两种 KD 的有效 KD loss、KD 梯度和学生分类器更新在四个 epoch 均为正；冻结 teacher KD 梯度范数为 `13.6630/10.9509/9.9577/9.4937`，因此不是 KD 未进入总损失。结论是冻结 teacher 能部分减轻 KD 伤害，但没有解决 standard-KD 低于 CE 的核心问题；停止该分支，不做未知检测、聚类、权重扫描或默认值修改。下一步只做 known-only 的 target/optimization alignment 审计，任何新 KD target 先过同一已知类迁移门。
+
+### 2026-11-28：单点 KD 系数缩放 pilot（seed 2184）
+
+冻结 teacher 对照的梯度审计显示 KD 与 CE 梯度余弦为正，但 KD 梯度量级持续高于 CE；此前没有 `alpha_kd=0.5` 的正式转移结果。因此本轮只增加一个预注册单点 `alpha_kd=0.5`，不扫描系数、不改 target、不使用未知/test 数据。复用 seed `2184` 的 fine-tuned teacher、semantic-hard split、ResNet-18 四 epoch 配方，以及已有 CE-only/standard-KD checkpoint 作为只读参照；新 runner 只训练一个 scaled arm，并核对 27,000/3,000 known 行、checkpoint selection 和 KD 机制。
+
+scaled-KD 的 known-validation accuracy/NLL 为 `74.93%/0.8876`，CE-only 为 `74.97%/0.8478`，standard-KD 为 `72.27%/0.9478`。相对 standard-KD，accuracy `+2.67 pp`、NLL `-0.0603`；相对 CE，accuracy `-0.03 pp`、NLL `+0.0398`。between/total scatter 为 `0.4604`，略低于 CE 的 `0.4619`。四个 epoch 的有效 KD loss、KD 梯度和学生分类器更新均非零，KD 梯度范数为 `11.8391/10.1701/9.1022/8.5686`，不是接线失败。单 seed 结果支持“降低 KD 贡献可显著减轻 standard-KD 伤害”，但不支持立即修改默认或进行未知检测。协议和详细结果见 [`kd_scale_transfer_pilot_20261128.md`](docs/team_a_representation/kd_scale_transfer_pilot_20261128.md)，机器结果为本地 gitignored `analysis/team_a_kd_scale_transfer_20261128_s2184_alpha0.5.json`。下一步只在一个 fresh semantic-hard seed 固定复核 `alpha_kd=0.5`，不再在 2184 上调系数。
+
+### 2026-11-28：固定 KD 系数确认（seed 2185）
+
+为检验 `alpha_kd=0.5` 是否只是 2184 的偶然结果，按预先固定的协议在新的 semantic-hard CIFAR-100 60/40 seed `2185` 上重新训练一个 15-epoch fine-tuned ResNet-34 teacher，以及匹配的四 epoch ResNet-18 CE-only、standard-KD (`alpha=1.0`) 和 scaled-KD (`alpha=0.5`) 学生。三臂共用 27,000/3,000 known train/validation 行，使用 known-validation accuracy 选点；unknown/test 样本和标签未用于训练或选择。学生配置中除 `alpha_kd` 外一致，其他辅助损失系数均为 0。
+
+确认结果支持降低 KD 贡献：scaled-KD 相对 standard-KD 的 known-validation accuracy `+2.00 pp`（`70.07%→72.07%`），NLL `-0.0741`（`1.0676→0.9935`）；相对 CE-only 仍低 `1.73 pp`、NLL 高 `0.0454`。scaled-KD 的 normalized within-class distance `0.2192`，nearest-center distance `0.1878`，between/total scatter `0.4533`；其中前两项优于 standard-KD，scatter 也高于 CE 和 standard-KD，但这只说明已知类表征出现积极信号，不能替代未知发现评测。
+
+机制审计通过：scaled-KD 四个 epoch 的有效 KD loss 为 `2.0075/1.2234/1.0523/0.9307`，有效 KD gradient norm 为 `12.0049/10.6436/9.8628/8.8973`，学生分类器更新均为正；standard-KD 的对应项也均非零。结合 2184 与 2185，固定 `alpha_kd=0.5` 已从单 seed pilot 升级为两 seed known-only 候选，但仍未超过 CE，因此不修改默认、不扫描更多系数，也不进入未知检测/聚类。详细协议和结果见 [`kd_scale_confirmation_20261128.md`](docs/team_a_representation/kd_scale_confirmation_20261128.md)；机器结果在本地 gitignored `analysis/team_a_kd_scale_confirmation_20261128_s2185.json`。
