@@ -63,13 +63,43 @@ epoch 14. No unknown/test examples were iterated by the evaluator.
 | Validation NLL | 1.9712 | 1.7955 | +0.1757 |
 
 The pre-registered gate fails: disabling the auxiliary uncertainty objective
-improves known-validation accuracy but worsens NLL. This is an accuracy/
-calibration tradeoff, not evidence that `alpha_unc` is an unambiguous teacher
-quality confound. The objective may regularize probability quality while
-reducing top-1 accuracy in this one split; the one-seed result cannot establish
-that general mechanism. Geometry also does not identify a clear winner: the
-uncertainty-on arm has lower within-class and nearest-center cosine distance
-on both train and validation, while accuracy is lower.
+improves known-validation accuracy but worsens NLL. This is an accuracy/NLL
+tradeoff, not evidence that `alpha_unc` is an unambiguous teacher
+quality confound. Although aggregate NLL is lower with uncertainty-on, that
+does not by itself establish better probability calibration; the one-seed
+result cannot establish a general mechanism. Geometry also does not identify
+a clear winner: the uncertainty-on arm has lower within-class and nearest-
+center cosine distance on both train and validation, while accuracy is lower.
+
+### Calibration follow-up (frozen-checkpoint, known-only)
+
+To explain the NLL/accuracy disagreement without fitting a temperature or
+training another model, the same deterministic predictions were summarized
+with 15 equal-width top-confidence ECE bins, multiclass Brier score, and NLL
+conditioned on whether the top-1 prediction was correct. Validation results:
+
+| Metric | `unc_off` | `unc_on` | Direction |
+|---|---:|---:|---|
+| ECE (15 fixed bins) | 0.1738 | 0.1931 | uncertainty-on worse |
+| Multiclass Brier | 0.5273 | 0.5652 | uncertainty-on worse |
+| Mean confidence | 0.8193 | 0.8127 | similar |
+| Incorrect prediction fraction | 35.43% | 38.03% | uncertainty-on worse |
+| NLL on correct predictions | 0.1291 | 0.1273 | nearly equal |
+| NLL on incorrect predictions | 5.3277 | 4.5134 | uncertainty-on lower |
+
+Thus the aggregate NLL improvement is mainly associated with less extreme
+true-label likelihood penalties on top-1 errors, while the error fraction
+increases. It is not corroborated by ECE or Brier as a general calibration
+improvement. ECE uses fixed bins and is descriptive; additionally, both
+checkpoints were selected by accuracy on this same validation set, so these
+values are not an independent calibration estimate. The train split shows the
+same qualitative pattern: uncertainty-on lowers NLL on incorrect predictions
+but has worse ECE/Brier and lower accuracy.
+
+The extended known-only report is
+`analysis/team_a_teacher_uncertainty_shared_encoder_calibration_s2183_v2.json`.
+This follow-up narrows the interpretation but does not alter the stage gate or
+justify a KD run.
 
 Decision: do not remove the uncertainty loss from the teacher recipe, do not
 change defaults, and do not launch student KD runs from this result. Retain the

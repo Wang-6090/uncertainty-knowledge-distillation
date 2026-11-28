@@ -54,6 +54,46 @@ def geometry(features: torch.Tensor, labels: np.ndarray, classes: int) -> dict[s
     return {"samples": int(len(labels)), "within_cosine_distance": float(np.mean(within)), "nearest_other_center_cosine_distance": float(np.mean(1.0 - center_sim.max(axis=1)))}
 
 
+def calibration_metrics(logits: np.ndarray, labels: np.ndarray, bins: int = 15) -> dict[str, float | int]:
+    logits = np.asarray(logits, dtype=np.float64)
+    labels = np.asarray(labels, dtype=np.int64)
+    if logits.ndim != 2 or labels.ndim != 1 or logits.shape[0] != labels.size or labels.size == 0:
+        raise ValueError("expected non-empty [N, C] logits and [N] labels")
+    if bins < 1 or np.any(labels < 0) or np.any(labels >= logits.shape[1]):
+        raise ValueError("invalid bin count or labels outside the logit class range")
+    shifted = logits - logits.max(axis=1, keepdims=True)
+    exp_logits = np.exp(shifted)
+    probabilities = exp_logits / exp_logits.sum(axis=1, keepdims=True)
+    confidence = probabilities.max(axis=1)
+    prediction = probabilities.argmax(axis=1)
+    correct = prediction == labels
+    log_normalizer = np.log(exp_logits.sum(axis=1)) + logits.max(axis=1)
+    nll = log_normalizer - logits[np.arange(labels.size), labels]
+    one_hot = np.eye(logits.shape[1], dtype=np.float64)[labels]
+    ece = 0.0
+    bin_rows = []
+    bin_index = np.minimum((confidence * bins).astype(np.int64), bins - 1)
+    for index in range(bins):
+        selected = bin_index == index
+        if not selected.any():
+            continue
+        bin_accuracy = float(correct[selected].mean())
+        bin_confidence = float(confidence[selected].mean())
+        ece += float(selected.mean()) * abs(bin_accuracy - bin_confidence)
+        bin_rows.append({"bin": index, "samples": int(selected.sum()), "accuracy": bin_accuracy, "confidence": bin_confidence})
+    return {
+        "ece": float(ece),
+        "multiclass_brier": float(np.square(probabilities - one_hot).sum(axis=1).mean()),
+        "mean_confidence": float(confidence.mean()),
+        "correct_prediction_fraction": float(correct.mean()),
+        "nll_on_correct_predictions": float(nll[correct].mean()) if correct.any() else None,
+        "nll_on_incorrect_predictions": float(nll[~correct].mean()) if (~correct).any() else None,
+        "bins": bins,
+        "nonempty_bin_count": len(bin_rows),
+        "bin_details": bin_rows,
+    }
+
+
 def audit(args: argparse.Namespace) -> dict[str, Any]:
     split_path = resolved_path(args.split_path)
     split = read_json(split_path)
@@ -89,7 +129,7 @@ def audit(args: argparse.Namespace) -> dict[str, Any]:
         metrics = {}
         for arm, value in values.items():
             summary = classification_values(value["logits"], value["labels"])
-            metrics[arm] = {"samples": int(len(value["labels"])), "accuracy": float(summary["correct"].mean()), "nll": float(summary["nll"].mean()), "geometry": geometry(value["features"], value["labels"], len(known_classes))}
+            metrics[arm] = {"samples": int(len(value["labels"])), "accuracy": float(summary["correct"].mean()), "nll": float(summary["nll"].mean()), "calibration": calibration_metrics(value["logits"], value["labels"]), "geometry": geometry(value["features"], value["labels"], len(known_classes))}
         metrics["unc_off_minus_unc_on"] = {key: metrics["unc_off"][key] - metrics["unc_on"][key] for key in ("accuracy", "nll")}
         reports[split_name] = metrics
     return {"purpose": "known-only alpha_unc teacher ablation", "seed": args.seed, "split_path": str(split_path), "test_split_instantiated": False, "unknown_or_test_examples_iterated": False, "student_trained": False, "results": reports}

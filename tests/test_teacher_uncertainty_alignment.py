@@ -11,6 +11,33 @@ from scripts.audit_teacher_uncertainty_alignment import (
     classwise_alignment,
     minibatch_weight_diagnostics,
 )
+from scripts.audit_teacher_uncertainty_shared_encoder_ablation import calibration_metrics
+
+
+def test_calibration_metrics_are_zero_for_correct_confident_predictions():
+    logits = np.asarray([[8.0, 0.0], [0.0, 8.0]])
+    labels = np.asarray([0, 1])
+
+    result = calibration_metrics(logits, labels, bins=4)
+
+    assert result["ece"] < 0.001
+    assert result["multiclass_brier"] < 1e-6
+    assert result["mean_confidence"] > 0.99
+    assert result["nll_on_correct_predictions"] < 1e-3
+    assert result["nll_on_incorrect_predictions"] is None
+
+
+def test_calibration_metrics_detect_overconfident_error_and_invalid_labels():
+    logits = np.asarray([[8.0, 0.0], [0.0, 8.0]])
+    labels = np.asarray([0, 0])
+
+    result = calibration_metrics(logits, labels, bins=4)
+
+    assert result["ece"] > 0.4
+    assert result["multiclass_brier"] > 0.4
+    assert result["nll_on_incorrect_predictions"] > result["nll_on_correct_predictions"]
+    with np.testing.assert_raises(ValueError):
+        calibration_metrics(logits, np.asarray([0, 2]), bins=4)
 
 
 def test_classwise_alignment_separates_within_class_and_between_class_signals():
