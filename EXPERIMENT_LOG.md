@@ -9672,3 +9672,11 @@ scaled-KD 的 known-validation accuracy/NLL 为 `74.93%/0.8876`，CE-only 为 `7
 确认结果支持降低 KD 贡献：scaled-KD 相对 standard-KD 的 known-validation accuracy `+2.00 pp`（`70.07%→72.07%`），NLL `-0.0741`（`1.0676→0.9935`）；相对 CE-only 仍低 `1.73 pp`、NLL 高 `0.0454`。scaled-KD 的 normalized within-class distance `0.2192`，nearest-center distance `0.1878`，between/total scatter `0.4533`；其中前两项优于 standard-KD，scatter 也高于 CE 和 standard-KD，但这只说明已知类表征出现积极信号，不能替代未知发现评测。
 
 机制审计通过：scaled-KD 四个 epoch 的有效 KD loss 为 `2.0075/1.2234/1.0523/0.9307`，有效 KD gradient norm 为 `12.0049/10.6436/9.8628/8.8973`，学生分类器更新均为正；standard-KD 的对应项也均非零。结合 2184 与 2185，固定 `alpha_kd=0.5` 已从单 seed pilot 升级为两 seed known-only 候选，但仍未超过 CE，因此不修改默认、不扫描更多系数，也不进入未知检测/聚类。详细协议和结果见 [`kd_scale_confirmation_20261128.md`](docs/team_a_representation/kd_scale_confirmation_20261128.md)；机器结果在本地 gitignored `analysis/team_a_kd_scale_confirmation_20261128_s2185.json`。
+
+### 2026-11-29：KD 缩放误差归因审计（seed 2185）
+
+为判断 `alpha_kd=0.5` 的恢复是否来自减少错误 teacher target 的跟随，对已有 CE-only、standard-KD 和 scaled-KD 冻结 checkpoint 做 known-only 逐样本审计。使用同一 3,000 个 known-validation 样本，按 teacher-correct/error 和 teacher uncertainty 五分位分组，报告学生 accuracy、NLL、teacher-student KL 与 top-1 agreement；没有训练、调参、checkpoint 选择，也没有加载 unknown/test 数据或标签。
+
+结果支持“减少错误 target 跟随”的解释。teacher-error 子集上，scaled-KD 相对 standard-KD accuracy `+4.39 pp`、NLL `-0.1756`；teacher-correct 子集也有 `+0.49 pp` 和 `-0.0098` 的改善。高不确定性 Q5 的 teacher error rate 为 `64.50%`，scaled-KD 相对 standard-KD accuracy `+3.33 pp`、NLL `-0.0818`。但 scaled-KD 在 teacher-error 子集仍比 CE-only 低 `6.45 pp`，说明减小系数只能缓解错误 target 的伤害，不能替代正确 target。
+
+首次运行因复用的通用校验器错误要求 teacher/student 的 `open_val_ratio` 元数据相同而在评估前停止；修正为校验共同数据协议后成功完成。该字段差异是 teacher 与 known-only student 角色不同造成的预期差异，不改变实验结果。审计脚本和解释见 [`kd_scale_error_alignment_audit_20261129.md`](docs/team_a_representation/kd_scale_error_alignment_audit_20261129.md)，机器结果为本地 gitignored `analysis/team_a_kd_scale_error_alignment_20261129_s2185.json`。结论是不再扫描 KD 系数；下一步先审计 teacher 是否提供 CE 之外的互补排序信息，再决定是否设计新的 KD target。
