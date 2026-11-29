@@ -99,7 +99,38 @@ Implementation: `train.py` (`--mixup-alpha`, `--known-only-teacher-data`),
 `novel_discovery/pipeline.py::train_one_epoch_teacher`, and the soft-target
 helpers in `novel_discovery/losses.py`.
 
-At protocol registration time, training has not started. Unit tests cover the
-soft-label CE, expected-confidence target, invalid coefficients, incompatible
-hard-label auxiliaries, known-only dataset construction, and a finite training
-step. See `EXPERIMENT_LOG.md` for the stage log and eventual outcome.
+Unit tests cover the soft-label CE, expected-confidence target, invalid
+coefficients, incompatible hard-label auxiliaries, known-only dataset
+construction, and a finite training step. The registered training and audit
+are complete; see the outcome below and `EXPERIMENT_LOG.md` for the stage log.
+
+## Outcome (2026-11-29)
+
+Both registered 15-epoch arms completed on the same split. The deterministic
+known-validation audit used batch size 64 (matching teacher validation),
+verified the split SHA-256, checkpoint class lists, paired row identities,
+configuration invariants, and all 15 logged MixUp coefficient means. It
+constructed only the known CIFAR-100 training-source view with
+`include_unknown=False`; no unknown/test dataset or examples were used.
+
+| Known-validation metric | CE + confidence-uncertainty control | MixUp α=0.2 | MixUp − control |
+|---|---:|---:|---:|
+| Accuracy | 0.6517 | 0.6333 | −1.83 pp |
+| NLL | 1.4946 | 1.4256 | −0.0690 |
+| Brier | 0.5057 | 0.4964 | −0.0093 |
+| ECE15 | 0.1487 | 0.0387 | −0.1100 |
+| Normalized within-class cosine distance | 0.1900 | 0.2125 | +0.0225 |
+| Normalized between/total scatter ratio | 0.4052 | 0.3679 | −0.0373 |
+
+The control selected epoch 13 (65.17% validation accuracy); MixUp selected
+epoch 11 (63.33%). MixUp improves NLL and calibration diagnostics, but fails
+the required accuracy gain and both representation-geometry non-regression
+gates. Provenance passed. The pre-registered promotion gate therefore fails:
+stop this recipe, do not train students, do not scan MixUp strengths, and do
+not evaluate unknown/test data. This one exploratory split is not evidence
+against MixUp in general; it is evidence that this fixed recipe did not earn a
+student-transfer experiment under the stated gate.
+
+The deterministic audit command is
+`python scripts/audit_teacher_mixup_known_only.py ...`; its full report is
+`analysis/team_a_teacher_mixup_pilot_20261129_s2186_known_only.json`.

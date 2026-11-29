@@ -4022,7 +4022,7 @@ def fit_teacher(args):
         if args.dataset.lower() != "cifar100":
             raise ValueError("--known-only-teacher-data currently supports CIFAR-100 only")
         if (
-            args.open_val_ratio != 0.0
+            getattr(args, "open_val_ratio", 0.0) != 0.0
             or args.calibration_ratio != 0.0
             or args.matched_discovery_pool
             or args.limit_train != 0

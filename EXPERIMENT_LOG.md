@@ -9709,8 +9709,46 @@ seed `2186` 的 semantic-hard split 已生成并固定，已核对 60 known / 40
 train/validation 分别为 `27,000/3,000`。协议和晋级/停止门槛见
 [`teacher_mixup_known_only_pilot_protocol_20261129.md`](docs/team_a_representation/teacher_mixup_known_only_pilot_protocol_20261129.md)。
 
-本条仅注册协议和实现：尚未启动 teacher 训练，没有学生迁移，也没有使用未知/test
+协议注册时尚未启动 teacher 训练；当时没有学生迁移，也没有使用未知/test
 指标。专项 MixUp 测试 `9 passed`，整个 `tests/test_core_behaviors.py` 测试文件
 `333 passed`（一次新增预检断言在首轮测试暴露出 parser 字段边界，修正后专项测试
 通过；完整文件随后复跑确认），编译和 `git diff --check` 通过。下一步仅在检查两臂
 配置/输出目录后运行 known-only teacher quality pilot；未过预注册门则停止，不启动学生。
+
+CE + confidence-uncertainty teacher 基线已完成 seed `2186` 的 15 epochs，best epoch
+`13`，known-validation accuracy `65.17%`。训练配置确认 27,000 known-train / 3,000
+known-validation、`alpha_unc=0.1`，MixUp 与其余辅助目标关闭。独立 checkpoint 审计只构造
+known-only bundle，得到 accuracy `65.17%`、NLL `1.4946`、Brier `0.5057`、ECE15
+`0.1487`；geometry 的 `feature_within_mean=0.1900`、`nearest_center_distance=0.1357`、
+`center_margin=-0.0542`。这些是 MixUp 臂前的冻结参考值，不做阈值调整。
+
+第一次启动因 teacher parser 无 `open_val_ratio` 而在分配数据/模型前失败；修正为
+known-only 检查用默认值后重启，正式有效运行完成。该修复以及对照训练与 MixUp 结果
+一同纳入本阶段。
+
+### 2026-11-29：MixUp teacher known-only pilot 结果与停止决策
+
+完成 MixUp α=`0.2` 的 15-epoch teacher 臂，最佳 epoch `11`、历史 best known-validation
+accuracy `63.33%`。训练记录中的 15 个 epoch 均有 `mixup_alpha=0.2`，平均 λ 在
+`0.4623–0.5251`，不存在退化到单一图像的迹象。两臂配置除 MixUp 因子及派生的路径/结果
+字段外匹配；known-only 标记、confidence uncertainty 目标与硬标签辅助损失禁用均通过审计。
+
+新增只读复现脚本 `scripts/audit_teacher_mixup_known_only.py`。它校验 split SHA-256、两边
+checkpoint 类列表、训练历史、配置不变量和相同 validation row identity，然后只构造
+known-filtered CIFAR-100 train-source validation subset（`include_unknown=False`）。使用与训练
+验证相同的 batch size 64 得到：
+
+| known-validation 指标 | CE + confidence-unc control | MixUp α=0.2 | MixUp − control |
+|---|---:|---:|---:|
+| accuracy | 0.6517 | 0.6333 | −1.83 pp |
+| NLL | 1.4946 | 1.4256 | −0.0690 |
+| Brier | 0.5057 | 0.4964 | −0.0093 |
+| ECE15 | 0.1487 | 0.0387 | −0.1100 |
+| normalized within-class cosine distance | 0.1900 | 0.2125 | +0.0225 |
+| normalized between/total scatter ratio | 0.4052 | 0.3679 | −0.0373 |
+
+NLL、Brier 和 ECE 有改善，但准确率没有达到预注册的 `+1.0 pp`，within geometry 回退
+超过 `0.02`，between/total scatter 也下降超过 `0.02`；provenance 门通过，整体晋级门失败。
+因此按方案停止，不启动任何学生 KD，不扫描 MixUp α，不读取/评估 unknown 或 test。校准改善
+是诊断发现，不覆盖预注册主要门槛，也不说明 MixUp 在其他设置中无效。完整机器可读报告：
+`analysis/team_a_teacher_mixup_pilot_20261129_s2186_known_only.json`。
