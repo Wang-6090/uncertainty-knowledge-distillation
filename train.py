@@ -6,9 +6,11 @@ import hashlib
 import os
 import pickle
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import torch
+from torch.utils.data import Subset
 from sklearn.cluster import KMeans
 from threadpoolctl import threadpool_limits
 
@@ -17,11 +19,14 @@ os.environ.setdefault("TORCH_HOME", str(Path.cwd() / ".torch_cache"))
 
 from novel_discovery.data import (
     TwoViewDataset,
+    OpenSetCIFAR100,
     build_data_bundle,
     build_outlier_dataset,
     build_transforms,
     dataset_source_indices,
     known_proportion,
+    make_class_split,
+    split_known_indices,
 )
 from novel_discovery.joint_discovery import NovelPrototypeHead, combine_known_novel_logits
 from novel_discovery.metrics import compute_auroc
@@ -845,6 +850,23 @@ def build_parser():
     p.add_argument("--lr", type=float, default=1e-3)
     p.add_argument("--weight-decay", type=float, default=1e-4)
     p.add_argument("--alpha-unc", type=float, default=0.1)
+    p.add_argument(
+        "--mixup-alpha",
+        type=float,
+        default=0.0,
+        help=(
+            "Opt-in teacher-only MixUp strength. Requires the confidence uncertainty "
+            "target and disables hard-label teacher auxiliaries."
+        ),
+    )
+    p.add_argument(
+        "--known-only-teacher-data",
+        action="store_true",
+        help=(
+            "Build CIFAR teacher train/validation loaders without constructing "
+            "an unknown-pool or test dataset."
+        ),
+    )
     p.add_argument(
         "--freeze-encoder",
         action="store_true",
@@ -3892,6 +3914,94 @@ def _apply_boundary_uncertainty_calibration(
     )
 
 
+def build_known_only_teacher_bundle(args):
+    """Construct only known-class train/validation views for CIFAR teacher fitting."""
+    known_classes, novel_classes = make_class_split(
+        list(range(100)), args.num_known, args.seed, args.split_path
+    )
+    profile = "cifar" if args.transform_profile == "auto" else args.transform_profile
+    train_transform = build_transforms(
+        args.image_size, train=True, profile=profile, cifar_stats="cifar100"
+    )
+    validation_transform = build_transforms(
+        args.image_size, train=False, profile=profile, cifar_stats="cifar100"
+    )
+    train_full = OpenSetCIFAR100(
+        args.data_root,
+        known_classes,
+        train=True,
+        transform=train_transform,
+        download=args.download,
+        include_unknown=False,
+    )
+    validation_full = OpenSetCIFAR100(
+        args.data_root,
+        known_classes,
+        train=True,
+        transform=validation_transform,
+        download=args.download,
+        include_unknown=False,
+    )
+    known_to_index = {int(label): index for index, label in enumerate(known_classes)}
+    known_labels = [
+        known_to_index[int(train_full.base.targets[source_index])]
+        for source_index in train_full.allowed_indices
+    ]
+    stratification_labels = (
+        known_labels if args.known_split_mode == "stratified" else None
+    )
+    train_indices, validation_indices = split_known_indices(
+        len(train_full), val_ratio=0.1, seed=args.seed, labels=stratification_labels
+    )
+    return SimpleNamespace(
+        train=Subset(train_full, train_indices),
+        val=Subset(validation_full, validation_indices),
+        known_classes=known_classes,
+        novel_classes=novel_classes,
+    )
+
+
+def validate_teacher_mixup_configuration(args):
+    """Fail before dataset/model allocation on unsupported MixUp recipes."""
+    mixup_alpha = float(args.mixup_alpha)
+    if not np.isfinite(mixup_alpha) or mixup_alpha < 0.0:
+        raise ValueError("--mixup-alpha must be finite and non-negative")
+    if mixup_alpha <= 0.0:
+        return
+    if args.dataset.lower() != "cifar100" or not args.known_only_teacher_data:
+        raise ValueError(
+            "teacher MixUp currently requires CIFAR-100 and "
+            "--known-only-teacher-data"
+        )
+    if args.uncertainty_target_mode != "confidence":
+        raise ValueError(
+            "teacher MixUp currently requires --uncertainty-target-mode confidence"
+        )
+    hard_label_auxiliaries = (
+        "alpha_rejection_known_ce",
+        "alpha_rejection_supcon",
+        "alpha_rejection_center",
+        "alpha_structure_supcon",
+        "alpha_proto",
+        "alpha_center",
+        "alpha_radius",
+        "alpha_center_margin",
+        "alpha_proto_repulsion",
+        "alpha_proxy",
+        "alpha_pseudo",
+        "alpha_energy",
+        "alpha_angular",
+        "alpha_proxy_anchor",
+        "alpha_hard_proxy_margin",
+    )
+    active = [name for name in hard_label_auxiliaries if getattr(args, name) != 0.0]
+    if active:
+        raise ValueError(
+            "teacher MixUp supports only classification and confidence uncertainty "
+            f"losses; disable hard-label auxiliaries: {active}"
+        )
+
+
 def fit_teacher(args):
     if args.structure_feature_dim < 0:
         raise ValueError("--structure-feature-dim must be non-negative")
@@ -3899,8 +4009,33 @@ def fit_teacher(args):
         raise ValueError(
             "--alpha-structure-supcon requires --structure-feature-dim > 0"
         )
+    validate_teacher_mixup_configuration(args)
     set_seed(args.seed if args.model_seed is None else args.model_seed)
-    bundle = build_bundle_from_args(args)
+    mixup_numpy_rng = (
+        np.random.default_rng(args.seed + 424242) if args.mixup_alpha > 0.0 else None
+    )
+    mixup_torch_generator = None
+    if args.mixup_alpha > 0.0:
+        mixup_torch_generator = torch.Generator(device="cpu")
+        mixup_torch_generator.manual_seed(args.seed + 434343)
+    if args.known_only_teacher_data:
+        if args.dataset.lower() != "cifar100":
+            raise ValueError("--known-only-teacher-data currently supports CIFAR-100 only")
+        if (
+            args.open_val_ratio != 0.0
+            or args.calibration_ratio != 0.0
+            or args.matched_discovery_pool
+            or args.limit_train != 0
+            or args.limit_val != 0
+        ):
+            raise ValueError(
+                "--known-only-teacher-data requires the full known train/validation "
+                "protocol without open validation, calibration, matched discovery, "
+                "or sample limits"
+            )
+        bundle = build_known_only_teacher_bundle(args)
+    else:
+        bundle = build_bundle_from_args(args)
     device = resolve_device(args.device)
     print(f"device: {device}")
     train_loader = build_loader(bundle.train, args.batch_size, True, args.num_workers)
@@ -3966,6 +4101,9 @@ def fit_teacher(args):
             alpha_hard_proxy_margin=args.alpha_hard_proxy_margin,
             hard_proxy_margin=args.hard_proxy_margin,
             freeze_bn_stats=args.freeze_bn_stats,
+            mixup_alpha=args.mixup_alpha,
+            mixup_numpy_rng=mixup_numpy_rng,
+            mixup_torch_generator=mixup_torch_generator,
         )
         stats["angular_weight"] = angular_weight
         val_stats = evaluate_classification(model, val_loader, device)

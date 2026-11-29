@@ -26,6 +26,8 @@ from tqdm import tqdm
 
 from .losses import (
     classification_loss,
+    mixup_classification_loss,
+    mixup_confidence_uncertainty_loss,
     episode_pseudo_novel_rejection_loss,
     sample_episode_pseudo_novel_mask,
     feature_cross_covariance_loss,
@@ -1578,12 +1580,52 @@ def train_one_epoch_teacher(
     alpha_reciprocal: float = 0.0,
     reciprocal_margin: float = 0.2,
     freeze_bn_stats: bool = False,
+    mixup_alpha: float = 0.0,
+    mixup_numpy_rng=None,
+    mixup_torch_generator=None,
 ):
+    mixup_alpha = float(mixup_alpha)
+    if not math.isfinite(mixup_alpha) or mixup_alpha < 0.0:
+        raise ValueError("mixup_alpha must be finite and non-negative")
+    if mixup_alpha > 0.0:
+        incompatible_weights = {
+            "alpha_rejection_known_ce": alpha_rejection_known_ce,
+            "alpha_rejection_supcon": alpha_rejection_supcon,
+            "alpha_rejection_center": alpha_rejection_center,
+            "alpha_structure_supcon": alpha_structure_supcon,
+            "alpha_proto": alpha_proto,
+            "alpha_center": alpha_center,
+            "alpha_radius": alpha_radius,
+            "alpha_center_margin": alpha_center_margin,
+            "alpha_proto_repulsion": alpha_proto_repulsion,
+            "alpha_proxy": alpha_proxy,
+            "alpha_pseudo": alpha_pseudo,
+            "alpha_energy": alpha_energy,
+            "alpha_angular": alpha_angular,
+            "alpha_proxy_anchor": alpha_proxy_anchor,
+            "alpha_hard_proxy_margin": alpha_hard_proxy_margin,
+            "alpha_reciprocal": alpha_reciprocal,
+        }
+        active = [name for name, weight in incompatible_weights.items() if weight != 0.0]
+        if active:
+            raise ValueError(
+                "teacher MixUp currently supports only classification and "
+                f"confidence uncertainty losses; disable hard-label auxiliaries: {active}"
+            )
+        if uncertainty_target_mode != "confidence":
+            raise ValueError(
+                "teacher MixUp currently requires --uncertainty-target-mode confidence"
+            )
+        if mixup_numpy_rng is None:
+            mixup_numpy_rng = np.random.default_rng(0)
+        if mixup_torch_generator is None:
+            mixup_torch_generator = torch.Generator(device="cpu").manual_seed(0)
     model.train()
     if freeze_bn_stats:
         freeze_batchnorm_stats(model)
     ce_meter = AverageMeter()
     unc_meter = AverageMeter()
+    mixup_coefficient_meter = AverageMeter()
     rejection_ce_meter = AverageMeter()
     rejection_supcon_meter = AverageMeter()
     rejection_center_meter = AverageMeter()
@@ -1605,8 +1647,23 @@ def train_one_epoch_teacher(
         images, labels, raw_labels, is_known, _ = batch
         images = images.to(device)
         labels = labels.to(device)
-        out = model(images)
-        loss_ce = classification_loss(out["logits"], labels)
+        if mixup_alpha > 0.0:
+            permutation = torch.randperm(
+                labels.size(0), generator=mixup_torch_generator
+            ).to(device=labels.device)
+            partner_labels = labels[permutation]
+            coefficient = float(mixup_numpy_rng.beta(mixup_alpha, mixup_alpha))
+            mixup_coefficient_meter.update(coefficient, labels.size(0))
+            mixed_images = coefficient * images + (1.0 - coefficient) * images[permutation]
+            out = model(mixed_images)
+            loss_ce = mixup_classification_loss(
+                out["logits"], labels, partner_labels, coefficient
+            )
+        else:
+            partner_labels = None
+            coefficient = 1.0
+            out = model(images)
+            loss_ce = classification_loss(out["logits"], labels)
         loss_rejection_ce = out["logits"].new_tensor(0.0)
         if alpha_rejection_known_ce > 0.0 and out.get("rejection_logits") is not None:
             loss_rejection_ce = classification_loss(out["rejection_logits"], labels)
@@ -1630,9 +1687,19 @@ def train_one_epoch_teacher(
             loss_structure_supcon = supervised_contrastive_loss(
                 teacher_structure, labels
             )
-        loss_unc = uncertainty_alignment_loss(
-            out["uncertainty"], out["logits"], labels, target_mode=uncertainty_target_mode
-        )
+        if mixup_alpha > 0.0:
+            loss_unc = mixup_confidence_uncertainty_loss(
+                out["uncertainty"],
+                out["logits"],
+                labels,
+                partner_labels,
+                coefficient,
+            )
+        else:
+            loss_unc = uncertainty_alignment_loss(
+                out["uncertainty"], out["logits"], labels,
+                target_mode=uncertainty_target_mode
+            )
         loss_proto = prototype_alignment_loss(out["features"], labels, model.classifier.weight)
         loss_center = supervised_center_loss(out["features"], labels)
         loss_radius = supervised_radius_loss(out["features"], labels, radius=radius)
@@ -1727,6 +1794,8 @@ def train_one_epoch_teacher(
     stats = {
         "ce": ce_meter.avg,
         "unc": unc_meter.avg,
+        "mixup_alpha": mixup_alpha,
+        "mixup_coefficient_mean": mixup_coefficient_meter.avg,
         "rejection_ce": rejection_ce_meter.avg,
         "rejection_supcon": rejection_supcon_meter.avg,
         "rejection_center": rejection_center_meter.avg,

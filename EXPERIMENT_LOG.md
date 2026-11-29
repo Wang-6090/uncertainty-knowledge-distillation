@@ -9697,3 +9697,20 @@ scaled-KD 的 known-validation accuracy/NLL 为 `74.93%/0.8876`，CE-only 为 `7
 判断：现用温度 2 已在此 split 上大幅缓解 raw teacher 的 top-label 过置信；若把固定 1.5 再叠到 T=2，会导致明显欠置信和 NLL/Brier 恶化。单一弱教师 split、不同校准指标的分歧，以及现有“停止温度扫描”的规则，不支持机械移植论文或启动重复温度实验。因此本轮只记录筛查，不改代码/默认值、不跑训练。详细论文机制、审计边界、指标定义和限制见 [`teacher_calibration_kd_literature_screen_20261129.md`](docs/team_a_representation/teacher_calibration_kd_literature_screen_20261129.md)。
 
 后续只读源码筛查没有发现当前 `fit_teacher` 中已实现 MixUp/CutMix 的开关。论文中 MixUp teacher 同时改变了准确率与训练 recipe，不能作为纯校准因素照搬；已有教师训练预算对照也显示延长当前 recipe 未让 KD 学生超过 CE。因此若未来考察 MixUp teacher，应先作为独立 teacher-recipe 假设通过 known-only 质量门，再测学生转移，而不是混入本次温度校准筛查。该候选当前不触发实现或训练。
+# 2026-11-29：注册 MixUp teacher known-only pilot，训练尚未开始
+
+针对当前 Team A teacher 的 known-class 能力瓶颈，完成了 MixUp teacher 单因素
+候选的损失语义审计与最小实现。配对对照固定为 CE + `alpha_unc=0.1` teacher 与
+MixUp soft-label CE + 相同 confidence uncertainty loss；MixUp 置信目标按两份真实类
+概率的凸组合定义。为保持单因素归因，硬标签辅助损失在 MixUp 模式下会被拒绝。
+
+特别为两臂启用 CIFAR known-only loader，避免通用 bundle 创建 unknown-pool/test 数据集。
+seed `2186` 的 semantic-hard split 已生成并固定，已核对 60 known / 40 novel，known
+train/validation 分别为 `27,000/3,000`。协议和晋级/停止门槛见
+[`teacher_mixup_known_only_pilot_protocol_20261129.md`](docs/team_a_representation/teacher_mixup_known_only_pilot_protocol_20261129.md)。
+
+本条仅注册协议和实现：尚未启动 teacher 训练，没有学生迁移，也没有使用未知/test
+指标。专项 MixUp 测试 `9 passed`，整个 `tests/test_core_behaviors.py` 测试文件
+`333 passed`（一次新增预检断言在首轮测试暴露出 parser 字段边界，修正后专项测试
+通过；完整文件随后复跑确认），编译和 `git diff --check` 通过。下一步仅在检查两臂
+配置/输出目录后运行 known-only teacher quality pilot；未过预注册门则停止，不启动学生。

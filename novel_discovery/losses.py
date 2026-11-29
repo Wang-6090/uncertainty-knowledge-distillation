@@ -75,6 +75,48 @@ def classification_loss(logits: torch.Tensor, labels: torch.Tensor) -> torch.Ten
     return F.cross_entropy(logits, labels)
 
 
+def mixup_classification_loss(
+    logits: torch.Tensor,
+    labels_a: torch.Tensor,
+    labels_b: torch.Tensor,
+    coefficient: float,
+) -> torch.Tensor:
+    """Cross entropy for a convex mixture of two hard-label targets."""
+    if logits.ndim != 2 or labels_a.shape != (logits.size(0),) or labels_b.shape != labels_a.shape:
+        raise ValueError("MixUp logits and labels must have shapes [N,K], [N], [N]")
+    coefficient = float(coefficient)
+    if not math.isfinite(coefficient) or not 0.0 <= coefficient <= 1.0:
+        raise ValueError("MixUp coefficient must be finite and in [0, 1]")
+    return (
+        coefficient * F.cross_entropy(logits, labels_a)
+        + (1.0 - coefficient) * F.cross_entropy(logits, labels_b)
+    )
+
+
+def mixup_confidence_uncertainty_loss(
+    uncertainty: torch.Tensor,
+    logits: torch.Tensor,
+    labels_a: torch.Tensor,
+    labels_b: torch.Tensor,
+    coefficient: float,
+) -> torch.Tensor:
+    """Calibrate uncertainty to expected true-label confidence under MixUp."""
+    if logits.ndim != 2 or uncertainty.shape != (logits.size(0),):
+        raise ValueError("MixUp uncertainty/logits must have shapes [N], [N,K]")
+    if labels_a.shape != (logits.size(0),) or labels_b.shape != labels_a.shape:
+        raise ValueError("MixUp labels must both have shape [N]")
+    coefficient = float(coefficient)
+    if not math.isfinite(coefficient) or not 0.0 <= coefficient <= 1.0:
+        raise ValueError("MixUp coefficient must be finite and in [0, 1]")
+    probabilities = logits.softmax(dim=-1)
+    confidence_a = probabilities.gather(1, labels_a.unsqueeze(1)).squeeze(1)
+    confidence_b = probabilities.gather(1, labels_b.unsqueeze(1)).squeeze(1)
+    target_uncertainty = (
+        1.0 - coefficient * confidence_a - (1.0 - coefficient) * confidence_b
+    ).detach()
+    return F.mse_loss(uncertainty, target_uncertainty)
+
+
 def sample_episode_pseudo_novel_mask(
     labels: torch.Tensor,
     holdout_fraction: float = 0.25,

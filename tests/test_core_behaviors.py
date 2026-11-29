@@ -55,6 +55,8 @@ from novel_discovery.losses import (
     teacher_uncertainty_distillation_loss,
     sample_episode_pseudo_novel_mask,
     episode_pseudo_novel_rejection_loss,
+    mixup_classification_loss,
+    mixup_confidence_uncertainty_loss,
 )
 from scripts.analyze_classwise_open_errors import _threshold_by_sample
 from scripts.audit_discovery_candidate_pool import (
@@ -137,6 +139,7 @@ from novel_discovery.pipeline import (
     collect_classwise_knn_support,
     compute_uncertainty_pu_unlabeled_weights,
     train_one_epoch_student,
+    train_one_epoch_teacher,
     teacher_kd_uncertainty,
     weighted_discovery_view_loss,
     synthesize_virtual_outliers,
@@ -167,6 +170,8 @@ from novel_discovery.pipeline import (
 )
 from train import (
     build_bundle_from_args,
+    build_known_only_teacher_bundle,
+    validate_teacher_mixup_configuration,
     build_encoder_optimizer_groups,
     initialize_novel_head_kmeans,
     load_checkpoint,
@@ -726,6 +731,59 @@ class ErrorNeighborhoodAuditTest(unittest.TestCase):
 
 
 class CommandLineTest(unittest.TestCase):
+
+    def test_teacher_mixup_is_opt_in_and_default_off(self):
+        self.assertEqual(parse_args(["train_teacher"]).mixup_alpha, 0.0)
+        self.assertAlmostEqual(
+            parse_args(["train_teacher", "--mixup-alpha", "0.2"]).mixup_alpha,
+            0.2,
+        )
+        self.assertFalse(parse_args(["train_teacher"]).known_only_teacher_data)
+        self.assertTrue(
+            parse_args(["train_teacher", "--known-only-teacher-data"]).known_only_teacher_data
+        )
+
+    def test_teacher_mixup_preflight_requires_known_only_compatible_recipe(self):
+        valid = parse_args([
+            "train_teacher", "--mixup-alpha", "0.2", "--known-only-teacher-data",
+        ])
+        validate_teacher_mixup_configuration(valid)
+        with self.assertRaisesRegex(ValueError, "known-only-teacher-data"):
+            validate_teacher_mixup_configuration(
+                parse_args(["train_teacher", "--mixup-alpha", "0.2"])
+            )
+        incompatible = parse_args([
+            "train_teacher", "--mixup-alpha", "0.2", "--known-only-teacher-data",
+            "--alpha-proto", "0.1",
+        ])
+        with self.assertRaisesRegex(ValueError, "hard-label auxiliaries"):
+            validate_teacher_mixup_configuration(incompatible)
+
+    def test_known_only_teacher_bundle_constructs_no_unknown_or_test_dataset(self):
+        class FakeKnownDataset:
+            def __init__(self, _root, _known_classes, *, train, include_unknown, **kwargs):
+                self.train = train
+                self.include_unknown = include_unknown
+                self.base = type("Base", (), {"targets": [i % 100 for i in range(1000)]})()
+                self.allowed_indices = [
+                    index for index, label in enumerate(self.base.targets) if label < 60
+                ]
+
+            def __len__(self):
+                return len(self.allowed_indices)
+
+        args = parse_args([
+            "train_teacher", "--known-only-teacher-data", "--dataset", "cifar100",
+            "--split-path", "unused_split.json", "--transform-profile", "cifar",
+        ])
+        with patch("train.make_class_split", return_value=(list(range(60)), list(range(60, 100))),), \
+             patch("train.OpenSetCIFAR100", side_effect=FakeKnownDataset) as dataset_factory:
+            bundle = build_known_only_teacher_bundle(args)
+        self.assertEqual(len(bundle.train), 540)
+        self.assertEqual(len(bundle.val), 60)
+        self.assertEqual(dataset_factory.call_count, 2)
+        self.assertTrue(all(call.kwargs["train"] for call in dataset_factory.call_args_list))
+        self.assertTrue(all(not call.kwargs["include_unknown"] for call in dataset_factory.call_args_list))
 
     def test_rejection_auxiliary_gradient_projection_removes_conflict(self):
         parameter = torch.nn.Parameter(torch.zeros(2))
@@ -3173,6 +3231,106 @@ class OutlierTransformTest(unittest.TestCase):
 
 
 class LossBehaviorTest(unittest.TestCase):
+    def test_mixup_classification_loss_matches_convex_soft_target(self):
+        logits = torch.tensor([[2.0, -0.5], [-0.3, 1.1]], requires_grad=True)
+        labels_a = torch.tensor([0, 1])
+        labels_b = torch.tensor([1, 0])
+        coefficient = 0.7
+        actual = mixup_classification_loss(logits, labels_a, labels_b, coefficient)
+        expected = (
+            coefficient * F.cross_entropy(logits, labels_a)
+            + (1.0 - coefficient) * F.cross_entropy(logits, labels_b)
+        )
+        self.assertTrue(torch.allclose(actual, expected))
+        actual.backward()
+        self.assertTrue(torch.isfinite(logits.grad).all().item())
+
+    def test_mixup_confidence_uncertainty_uses_expected_true_class_confidence(self):
+        logits = torch.tensor([[2.0, 0.0], [0.0, 2.0]])
+        labels_a = torch.tensor([0, 0])
+        labels_b = torch.tensor([1, 1])
+        coefficient = 0.25
+        uncertainty = torch.tensor([0.6, 0.6], requires_grad=True)
+        probabilities = logits.softmax(dim=-1)
+        target = 1.0 - (
+            coefficient * probabilities[:, 0]
+            + (1.0 - coefficient) * probabilities[:, 1]
+        )
+        expected = F.mse_loss(uncertainty, target)
+        actual = mixup_confidence_uncertainty_loss(
+            uncertainty, logits, labels_a, labels_b, coefficient
+        )
+        self.assertTrue(torch.allclose(actual, expected))
+        actual.backward()
+        self.assertTrue(torch.isfinite(uncertainty.grad).all().item())
+
+    def test_mixup_losses_reject_invalid_coefficients(self):
+        logits = torch.zeros(2, 3)
+        labels = torch.tensor([0, 1])
+        with self.assertRaises(ValueError):
+            mixup_classification_loss(logits, labels, labels, float("nan"))
+        with self.assertRaises(ValueError):
+            mixup_confidence_uncertainty_loss(
+                torch.zeros(2), logits, labels, labels, 1.1
+            )
+
+    def test_teacher_mixup_rejects_hard_label_auxiliary_objectives(self):
+        with self.assertRaisesRegex(ValueError, "hard-label auxiliaries"):
+            train_one_epoch_teacher(
+                None, None, None, torch.device("cpu"),
+                alpha_center=0.1, mixup_alpha=0.2,
+            )
+
+    def test_teacher_mixup_requires_confidence_uncertainty_target(self):
+        with self.assertRaisesRegex(ValueError, "uncertainty-target-mode confidence"):
+            train_one_epoch_teacher(
+                None, None, None, torch.device("cpu"),
+                uncertainty_target_mode="classification_error", mixup_alpha=0.2,
+            )
+
+    def test_teacher_mixup_executes_a_finite_known_only_training_step(self):
+        class TinyTeacher(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.classifier = torch.nn.Linear(3, 3)
+                self.uncertainty_head = torch.nn.Linear(3, 1)
+                self.dropout_p = 0.0
+
+            def forward(self, images):
+                features = images.mean(dim=(2, 3))
+                return {
+                    "features": features,
+                    "logits": self.classifier(features),
+                    "uncertainty": torch.sigmoid(
+                        self.uncertainty_head(features)
+                    ).squeeze(-1),
+                    "rejection_logits": None,
+                    "rejection_features": None,
+                    "structure_features": None,
+                }
+
+        model = TinyTeacher()
+        optimizer = torch.optim.SGD(model.parameters(), lr=0.05)
+        batch = (
+            torch.rand(4, 3, 4, 4),
+            torch.tensor([0, 1, 2, 0]),
+            torch.tensor([0, 1, 2, 0]),
+            torch.ones(4, dtype=torch.bool),
+            torch.arange(4),
+        )
+        stats = train_one_epoch_teacher(
+            model,
+            [batch],
+            optimizer,
+            torch.device("cpu"),
+            alpha_unc=0.1,
+            mixup_alpha=0.2,
+            mixup_numpy_rng=np.random.default_rng(21),
+            mixup_torch_generator=torch.Generator().manual_seed(22),
+        )
+        self.assertTrue(math.isfinite(stats["ce"]))
+        self.assertTrue(math.isfinite(stats["unc"]))
+
     def test_episode_pseudonovel_mask_holds_out_complete_known_classes(self):
         torch.manual_seed(123)
         labels = torch.tensor([0, 0, 1, 1, 2, 2, 3, 3])
