@@ -9687,3 +9687,11 @@ scaled-KD 的 known-validation accuracy/NLL 为 `74.93%/0.8876`，CE-only 为 `7
 关键范围判断：作者 README 和训练入口将该机制用于 discovery training，依赖无标签发现样本及其随训练变化的分配，故不作为 Team A 已知分类蒸馏新变体直接实现，避免侵入另一并行工作流或重复其工作。将文献候选交由 discovery 方向协调核对；作者仓库未识别到 license 元数据，不复制或 vendoring 代码。今天只进行文献/代码阅读，无本地代码、配置、模型或实验产物变化，无训练运行。
 
 决定：不启动 CR-KD 训练。Team A 现阶段不再对相同教师/检查点重复做 KD 系数、温度、不确定性或 target-repair 扫描。若继续独立工作，先提出一个与已测因素不同、可由 known-only 门槛证伪的 teacher/representation 假设；任何教师配方变化须与匹配 CE/KD 学生分开评估，不能只凭单次 known-validation 增益宣称新类发现收益。详情见 [`literature_screen_20261129.md`](docs/team_a_representation/literature_screen_20261129.md)。
+
+### 2026-11-29：teacher calibration KD 文献筛查与已知集诊断
+
+继续核查 Kim et al., “The Role of Teacher Calibration in Knowledge Distillation,” IEEE Access 2025，arXiv:2508.20224。论文对 teacher logits 单独做温度缩放（CIFAR-100 固定 calibration factor 1.5，而 student KD 温度为 4），不是单纯调节 KD loss 系数；论文的闭集分类结果说明该想法值得识别，但没有证明 semantic-hard 新类发现收益。代码审计确认当前 `novel_discovery/uncertainty_kd.py` 对 teacher/student 使用共享 KD temperature=2；`train.py --temperature-calibration` 则是训练后下游分数校准，不是 teacher-target 校准。
+
+为判断在当前教师上是否仍有明显未处理的过置信，只对冻结 seed 2185 ResNet-34 teacher 做只读 known-validation 诊断（3000 行、确定性 CIFAR transform、known-filtered 数据集；没有实例化或迭代 unknown/test 数据）。原始温度 1/论文温度 1.5/当前 KD 温度 2/若将 1.5 叠加到 2 后的有效温度 3，top-label ECE 分别为 `0.1914/0.0869/0.0370/0.2053`，NLL 为 `1.8603/1.5142/1.4618/1.6539`，Brier 为 `0.5778/0.5334/0.5245/0.5802`，top-1 均为 `61.23%`（标量温度保持 argmax 不变）；classwise ACE 的温度排序略不同（`0.00727/0.00670/0.00705/0.01058`）。该诊断没有拟合或选择温度，也未训练学生。
+
+判断：现用温度 2 已在此 split 上大幅缓解 raw teacher 的 top-label 过置信；若把固定 1.5 再叠到 T=2，会导致明显欠置信和 NLL/Brier 恶化。单一弱教师 split、不同校准指标的分歧，以及现有“停止温度扫描”的规则，不支持机械移植论文或启动重复温度实验。因此本轮只记录筛查，不改代码/默认值、不跑训练。详细论文机制、审计边界、指标定义和限制见 [`teacher_calibration_kd_literature_screen_20261129.md`](docs/team_a_representation/teacher_calibration_kd_literature_screen_20261129.md)。
