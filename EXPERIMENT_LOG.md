@@ -9680,3 +9680,10 @@ scaled-KD 的 known-validation accuracy/NLL 为 `74.93%/0.8876`，CE-only 为 `7
 结果支持“减少错误 target 跟随”的解释。teacher-error 子集上，scaled-KD 相对 standard-KD accuracy `+4.39 pp`、NLL `-0.1756`；teacher-correct 子集也有 `+0.49 pp` 和 `-0.0098` 的改善。高不确定性 Q5 的 teacher error rate 为 `64.50%`，scaled-KD 相对 standard-KD accuracy `+3.33 pp`、NLL `-0.0818`。但 scaled-KD 在 teacher-error 子集仍比 CE-only 低 `6.45 pp`，说明减小系数只能缓解错误 target 的伤害，不能替代正确 target。
 
 首次运行因复用的通用校验器错误要求 teacher/student 的 `open_val_ratio` 元数据相同而在评估前停止；修正为校验共同数据协议后成功完成。该字段差异是 teacher 与 known-only student 角色不同造成的预期差异，不改变实验结果。审计脚本和解释见 [`kd_scale_error_alignment_audit_20261129.md`](docs/team_a_representation/kd_scale_error_alignment_audit_20261129.md)，机器结果为本地 gitignored `analysis/team_a_kd_scale_error_alignment_20261129_s2185.json`。结论是不再扫描 KD 系数；下一步先审计 teacher 是否提供 CE 之外的互补排序信息，再决定是否设计新的 KD target。
+# 2026-11-29：CR-KD 文献筛查与 Team A 边界判断
+
+针对 seed 2185 的固定 `alpha_kd=0.5` 虽改善 standard-KD、但仍低于 CE，且错误 teacher 子集仍未恢复到 CE 的现状，定向核查 Gu et al. ICCV 2023《Class-relation Knowledge Distillation for Novel Class Discovery》（arXiv:2307.09158）及作者公开仓库。该方法在发现阶段保留 novel samples 对 known 类别的预测关系，并按语义相似性自适应加权；它不同于当前已覆盖的已知样本 logits/feature/center/batch-distance KD 和 teacher-error/confidence 修正。
+
+关键范围判断：作者 README 和训练入口将该机制用于 discovery training，依赖无标签发现样本及其随训练变化的分配，故不作为 Team A 已知分类蒸馏新变体直接实现，避免侵入另一并行工作流或重复其工作。将文献候选交由 discovery 方向协调核对；作者仓库未识别到 license 元数据，不复制或 vendoring 代码。今天只进行文献/代码阅读，无本地代码、配置、模型或实验产物变化，无训练运行。
+
+决定：不启动 CR-KD 训练。Team A 现阶段不再对相同教师/检查点重复做 KD 系数、温度、不确定性或 target-repair 扫描。若继续独立工作，先提出一个与已测因素不同、可由 known-only 门槛证伪的 teacher/representation 假设；任何教师配方变化须与匹配 CE/KD 学生分开评估，不能只凭单次 known-validation 增益宣称新类发现收益。详情见 [`literature_screen_20261129.md`](docs/team_a_representation/literature_screen_20261129.md)。
