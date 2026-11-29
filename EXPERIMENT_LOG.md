@@ -9695,3 +9695,5 @@ scaled-KD 的 known-validation accuracy/NLL 为 `74.93%/0.8876`，CE-only 为 `7
 为判断在当前教师上是否仍有明显未处理的过置信，只对冻结 seed 2185 ResNet-34 teacher 做只读 known-validation 诊断（3000 行、确定性 CIFAR transform、known-filtered 数据集；没有实例化或迭代 unknown/test 数据）。原始温度 1/论文温度 1.5/当前 KD 温度 2/若将 1.5 叠加到 2 后的有效温度 3，top-label ECE 分别为 `0.1914/0.0869/0.0370/0.2053`，NLL 为 `1.8603/1.5142/1.4618/1.6539`，Brier 为 `0.5778/0.5334/0.5245/0.5802`，top-1 均为 `61.23%`（标量温度保持 argmax 不变）；classwise ACE 的温度排序略不同（`0.00727/0.00670/0.00705/0.01058`）。该诊断没有拟合或选择温度，也未训练学生。
 
 判断：现用温度 2 已在此 split 上大幅缓解 raw teacher 的 top-label 过置信；若把固定 1.5 再叠到 T=2，会导致明显欠置信和 NLL/Brier 恶化。单一弱教师 split、不同校准指标的分歧，以及现有“停止温度扫描”的规则，不支持机械移植论文或启动重复温度实验。因此本轮只记录筛查，不改代码/默认值、不跑训练。详细论文机制、审计边界、指标定义和限制见 [`teacher_calibration_kd_literature_screen_20261129.md`](docs/team_a_representation/teacher_calibration_kd_literature_screen_20261129.md)。
+
+后续只读源码筛查没有发现当前 `fit_teacher` 中已实现 MixUp/CutMix 的开关。论文中 MixUp teacher 同时改变了准确率与训练 recipe，不能作为纯校准因素照搬；已有教师训练预算对照也显示延长当前 recipe 未让 KD 学生超过 CE。因此若未来考察 MixUp teacher，应先作为独立 teacher-recipe 假设通过 known-only 质量门，再测学生转移，而不是混入本次温度校准筛查。该候选当前不触发实现或训练。

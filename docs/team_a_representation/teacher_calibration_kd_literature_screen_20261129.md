@@ -96,6 +96,16 @@ paper's underconfidence result is a plausible competing hypothesis, but it is
 not enough to override the existing stop rule against temperature scans or to
 claim novelty in our discovery setting.
 
+A follow-up read-only source scan found no teacher MixUp/CutMix training option
+in the current `fit_teacher` path. The paper's MixUp comparison changes the
+teacher's accuracy and training recipe as well as its calibration, so copying
+that row would not isolate calibration. The existing teacher-budget study
+already shows that merely training the current recipe longer produces mixed
+generalization/NLL and does not make its KD student beat CE. A teacher recipe
+change could still be a distinct future question, but it needs its own
+known-only teacher-quality gate before any student transfer; it should not be
+bundled into this calibration screen or presumed to help discovery.
+
 The measured seed is also a weak teacher (`61.23%` known-validation accuracy)
 and the calibration diagnostic cannot fix its teacher-error rate or establish
 unknown-class geometry. Continue to prioritize the known-only teacher-quality
