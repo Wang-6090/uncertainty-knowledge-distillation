@@ -9760,3 +9760,11 @@ NLL、Brier 和 ECE 有改善，但准确率没有达到预注册的 `+1.0 pp`�
 但 ReLKD 的关系机制服务于含无标签 known/novel 混合数据的 GCD 发现阶段。若将其塞入当前 known-only teacher/student 实验，必须另造 coarse relation 来源，不能视为忠实复现；若落在 discovery pipeline，则需与并行负责者协调并先排除重复。GitHub license API 未找到 license 文件（404），公开文件树亦未列出 `LICENSE`，本阶段不复制/引入其代码。
 
 决定：不在 Team A 实现或启动 ReLKD 训练；记录为 discovery 方向候选，交由对应工作流确认是否已有层级关系机制。今天只做文献、仓库元信息与本地代码审阅，无代码/配置/模型改动、无训练运行。详细对照、边界与局限见 [`relkd_literature_screen_20261130.md`](docs/team_a_representation/relkd_literature_screen_20261130.md)。
+
+### 2026-11-30：known-only 细类/粗类一致性冻结审计
+
+为检验是否能从当前 teacher 得到新的粗类蒸馏信号，复用 seed `42/123/3407` 的冻结 formal teacher 与 CE-only 学生，在各自 semantic-hard known-validation 上做只读 taxonomy consistency 诊断。使用 known-only CIFAR-100 train-source validation，`include_unknown=False`，每 split 3000 条；按 split `fine_to_coarse` 将每组三个已知细类 softmax 概率求和得到 coarse 概率。没有实例化/遍历 unknown 或 test 数据，也未将标签/结果用于训练、校准、checkpoint 或方法选择。三个语义类划分互相重叠，故只视为描述性配对结果。
+
+CE-only 的 fine/coarse accuracy 为 seed 42 `71.53%/80.60%`、123 `72.53%/80.47%`、3407 `71.60%/80.40%`。其 fine 错误中仍预测对 coarse superclass 的比例为 `33.26%/30.95%/32.16%`，相当于全部验证样本的 `9.47%/8.50%/9.13%`。Teacher coarse accuracy 仅 `59.53%/65.43%/61.07%`，coarse NLL `1.5865/1.1998/1.4134`，明显弱于 CE-only 的约 `0.63` NLL。因此拒绝从当前 teacher 蒸馏 coarse 关系。简单 coarse CE 虽可强化 superclass 归类，却没有明确路径解决 semantic-hard 的同 superclass 细类边界；本诊断不足以支持其训练 pilot。已有 rejection superclass SupCon 失败也不作为重复重跑理由。
+
+新增只读 runner `scripts/audit_known_taxonomy_consistency.py` 和测试 `tests/test_known_taxonomy_consistency.py`，机器报告保存在 git-ignored `analysis/`。首轮单测发现 coarse NLL 布尔索引维度 bug，在报告生成前修复；随后专项测试通过。无训练代码/默认配置/checkpoint 改动。详细数值、边界与决策见 [`known_taxonomy_consistency_audit_20261130.md`](docs/team_a_representation/known_taxonomy_consistency_audit_20261130.md)。
