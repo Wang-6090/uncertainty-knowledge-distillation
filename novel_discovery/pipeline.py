@@ -350,8 +350,21 @@ def cross_view_min_uncertainty(
     return torch.minimum(first.clamp(0.0, 1.0), second.clamp(0.0, 1.0))
 
 
-def build_loader(dataset, batch_size: int, shuffle: bool, num_workers: int = 4):
-    return DataLoader(dataset, batch_size=batch_size, shuffle=shuffle, num_workers=num_workers, pin_memory=True)
+def build_loader(
+    dataset,
+    batch_size: int,
+    shuffle: bool,
+    num_workers: int = 4,
+    generator: torch.Generator | None = None,
+):
+    return DataLoader(
+        dataset,
+        batch_size=batch_size,
+        shuffle=shuffle,
+        num_workers=num_workers,
+        pin_memory=True,
+        generator=generator,
+    )
 
 
 def weighted_discovery_view_loss(

@@ -9768,3 +9768,11 @@ NLL、Brier 和 ECE 有改善，但准确率没有达到预注册的 `+1.0 pp`�
 CE-only 的 fine/coarse accuracy 为 seed 42 `71.53%/80.60%`、123 `72.53%/80.47%`、3407 `71.60%/80.40%`。其 fine 错误中仍预测对 coarse superclass 的比例为 `33.26%/30.95%/32.16%`，相当于全部验证样本的 `9.47%/8.50%/9.13%`。Teacher coarse accuracy 仅 `59.53%/65.43%/61.07%`，coarse NLL `1.5865/1.1998/1.4134`，明显弱于 CE-only 的约 `0.63` NLL。因此拒绝从当前 teacher 蒸馏 coarse 关系。简单 coarse CE 虽可强化 superclass 归类，却没有明确路径解决 semantic-hard 的同 superclass 细类边界；本诊断不足以支持其训练 pilot。已有 rejection superclass SupCon 失败也不作为重复重跑理由。
 
 新增只读 runner `scripts/audit_known_taxonomy_consistency.py` 和测试 `tests/test_known_taxonomy_consistency.py`，机器报告保存在 git-ignored `analysis/`。首轮单测发现 coarse NLL 布尔索引维度 bug，在报告生成前修复；随后专项测试通过。无训练代码/默认配置/checkpoint 改动。详细数值、边界与决策见 [`known_taxonomy_consistency_audit_20261130.md`](docs/team_a_representation/known_taxonomy_consistency_audit_20261130.md)。
+
+### 2026-12-01：RandAugment teacher known-only pilot 收尾
+
+完成预注册的 semantic-hard CIFAR-100 seed `2187` 单因素对照：control 使用原 CIFAR augmentation，treatment 使用 `RandAugment(num_ops=2, magnitude=9)`；两臂均为 known-only、27,000/3,000 train/validation、ResNet-34 pretrained、15 epochs、`alpha_unc=0.1`。控制臂 best epoch `12`，known-validation accuracy `59.77%`；RandAugment 臂 best epoch `14`，accuracy `63.87%`（`+4.10 pp`）。
+
+只读审计报告为 `analysis/team_a_teacher_randaugment_20261130_s2187_known_only.json`，split SHA-256 为 `93B7D521DA352B6B562658B7A07D5B69B3BADF0478A431E0350DC22FD4F33BE0`。RandAugment 相对 control 的 NLL `+0.1030`、normalized within-class geometry `+0.0407`、between/total scatter `−0.0257`，均超过预注册门限；Brier/ECE 虽改善，但为描述性指标。provenance 通过，且未构造/遍历 unknown/test 数据。
+
+按停止规则，本 recipe 不晋级：不训练 student、不扫描增强强度/操作数、不读取 unknown/test 指标，也不修改默认配置。代码、协议、审计脚本和机器报告保留，明日从此状态继续。

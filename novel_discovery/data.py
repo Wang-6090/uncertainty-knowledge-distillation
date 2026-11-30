@@ -25,6 +25,8 @@ def build_transforms(
     train: bool,
     profile: str = "imagenet",
     cifar_stats: str = "cifar100",
+    cifar_randaugment_ops: int = 0,
+    cifar_randaugment_magnitude: int = 9,
 ) -> transforms.Compose:
     if profile not in {"imagenet", "cifar"}:
         raise ValueError(f"Unsupported transform profile: {profile}")
@@ -36,14 +38,25 @@ def build_transforms(
         else:
             raise ValueError(f"Unsupported CIFAR statistics: {cifar_stats}")
         if train:
+            if cifar_randaugment_ops < 0:
+                raise ValueError("cifar_randaugment_ops must be non-negative")
+            if not 0 <= cifar_randaugment_magnitude <= 31:
+                raise ValueError("cifar_randaugment_magnitude must be in [0, 31]")
+            train_ops = [
+                transforms.Resize((image_size, image_size)),
+                transforms.RandomCrop(image_size, padding=max(2, image_size // 16)),
+                transforms.RandomHorizontalFlip(),
+            ]
+            if cifar_randaugment_ops > 0:
+                train_ops.append(
+                    transforms.RandAugment(
+                        num_ops=cifar_randaugment_ops,
+                        magnitude=cifar_randaugment_magnitude,
+                    )
+                )
+            train_ops.extend([transforms.ToTensor(), normalize])
             return transforms.Compose(
-                [
-                    transforms.Resize((image_size, image_size)),
-                    transforms.RandomCrop(image_size, padding=max(2, image_size // 16)),
-                    transforms.RandomHorizontalFlip(),
-                    transforms.ToTensor(),
-                    normalize,
-                ]
+                train_ops
             )
         return transforms.Compose(
             [

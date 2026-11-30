@@ -739,6 +739,8 @@ class CommandLineTest(unittest.TestCase):
             0.2,
         )
         self.assertFalse(parse_args(["train_teacher"]).known_only_teacher_data)
+        self.assertEqual(parse_args(["train_teacher"]).cifar_randaugment_ops, 0)
+        self.assertFalse(parse_args(["train_teacher"]).paired_teacher_loader_rng)
         self.assertTrue(
             parse_args(["train_teacher", "--known-only-teacher-data"]).known_only_teacher_data
         )
@@ -3228,6 +3230,36 @@ class OutlierTransformTest(unittest.TestCase):
         normalize = transform.transforms[-1]
         self.assertEqual(tuple(normalize.mean), (0.5071, 0.4867, 0.4408))
         self.assertEqual(tuple(normalize.std), (0.2675, 0.2565, 0.2761))
+
+    def test_cifar_randaugment_is_opt_in_and_validation_is_unchanged(self):
+        train_default = build_transforms(64, train=True, profile="cifar")
+        train_augmented = build_transforms(
+            64,
+            train=True,
+            profile="cifar",
+            cifar_randaugment_ops=2,
+            cifar_randaugment_magnitude=9,
+        )
+        validation_default = build_transforms(64, train=False, profile="cifar")
+        validation_with_option = build_transforms(
+            64,
+            train=False,
+            profile="cifar",
+            cifar_randaugment_ops=2,
+            cifar_randaugment_magnitude=9,
+        )
+        self.assertFalse(any(type(op).__name__ == "RandAugment" for op in train_default.transforms))
+        self.assertTrue(any(type(op).__name__ == "RandAugment" for op in train_augmented.transforms))
+        self.assertEqual(
+            [type(op).__name__ for op in validation_default.transforms],
+            [type(op).__name__ for op in validation_with_option.transforms],
+        )
+
+    def test_cifar_randaugment_rejects_invalid_settings(self):
+        with self.assertRaisesRegex(ValueError, "non-negative"):
+            build_transforms(64, train=True, profile="cifar", cifar_randaugment_ops=-1)
+        with self.assertRaisesRegex(ValueError, r"\[0, 31\]"):
+            build_transforms(64, train=True, profile="cifar", cifar_randaugment_magnitude=32)
 
 
 class LossBehaviorTest(unittest.TestCase):

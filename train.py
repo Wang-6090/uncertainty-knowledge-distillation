@@ -860,6 +860,29 @@ def build_parser():
         ),
     )
     p.add_argument(
+        "--cifar-randaugment-ops",
+        type=int,
+        default=0,
+        help=(
+            "Opt-in CIFAR teacher RandAugment operation count; only supported by "
+            "known-only CIFAR-100 teacher training."
+        ),
+    )
+    p.add_argument(
+        "--cifar-randaugment-magnitude",
+        type=int,
+        default=9,
+        help="RandAugment magnitude in [0, 31] when --cifar-randaugment-ops is positive.",
+    )
+    p.add_argument(
+        "--paired-teacher-loader-rng",
+        action="store_true",
+        help=(
+            "Use a dedicated seeded DataLoader RNG for paired known-only teacher "
+            "runs, independent of model/dropout RNG."
+        ),
+    )
+    p.add_argument(
         "--known-only-teacher-data",
         action="store_true",
         help=(
@@ -3921,7 +3944,12 @@ def build_known_only_teacher_bundle(args):
     )
     profile = "cifar" if args.transform_profile == "auto" else args.transform_profile
     train_transform = build_transforms(
-        args.image_size, train=True, profile=profile, cifar_stats="cifar100"
+        args.image_size,
+        train=True,
+        profile=profile,
+        cifar_stats="cifar100",
+        cifar_randaugment_ops=args.cifar_randaugment_ops,
+        cifar_randaugment_magnitude=args.cifar_randaugment_magnitude,
     )
     validation_transform = build_transforms(
         args.image_size, train=False, profile=profile, cifar_stats="cifar100"
@@ -4002,6 +4030,27 @@ def validate_teacher_mixup_configuration(args):
         )
 
 
+def validate_teacher_randaugment_configuration(args):
+    """Reject unsupported RandAugment recipes before data/model allocation."""
+    ops = int(args.cifar_randaugment_ops)
+    magnitude = int(args.cifar_randaugment_magnitude)
+    if ops < 0:
+        raise ValueError("--cifar-randaugment-ops must be non-negative")
+    if not 0 <= magnitude <= 31:
+        raise ValueError("--cifar-randaugment-magnitude must be in [0, 31]")
+    if ops > 0 and (
+        args.dataset.lower() != "cifar100"
+        or not args.known_only_teacher_data
+        or args.num_workers <= 0
+        or not args.paired_teacher_loader_rng
+    ):
+        raise ValueError(
+            "teacher RandAugment requires CIFAR-100, --known-only-teacher-data, "
+            "--num-workers > 0, and --paired-teacher-loader-rng so augmentation "
+            "RNG stays isolated from model RNG"
+        )
+
+
 def fit_teacher(args):
     if args.structure_feature_dim < 0:
         raise ValueError("--structure-feature-dim must be non-negative")
@@ -4010,6 +4059,7 @@ def fit_teacher(args):
             "--alpha-structure-supcon requires --structure-feature-dim > 0"
         )
     validate_teacher_mixup_configuration(args)
+    validate_teacher_randaugment_configuration(args)
     set_seed(args.seed if args.model_seed is None else args.model_seed)
     mixup_numpy_rng = (
         np.random.default_rng(args.seed + 424242) if args.mixup_alpha > 0.0 else None
@@ -4038,7 +4088,18 @@ def fit_teacher(args):
         bundle = build_bundle_from_args(args)
     device = resolve_device(args.device)
     print(f"device: {device}")
-    train_loader = build_loader(bundle.train, args.batch_size, True, args.num_workers)
+    if args.paired_teacher_loader_rng:
+        train_loader_generator = torch.Generator(device="cpu")
+        train_loader_generator.manual_seed(args.seed + 454545)
+        train_loader = build_loader(
+            bundle.train,
+            args.batch_size,
+            True,
+            args.num_workers,
+            generator=train_loader_generator,
+        )
+    else:
+        train_loader = build_loader(bundle.train, args.batch_size, True, args.num_workers)
     val_loader = build_loader(bundle.val, args.batch_size, False, args.num_workers)
     model = build_model(
         len(bundle.known_classes),
@@ -4112,6 +4173,10 @@ def fit_teacher(args):
         )
         history.append({
             "epoch": epoch + 1,
+            "training_transform": {
+                "cifar_randaugment_ops": int(args.cifar_randaugment_ops),
+                "cifar_randaugment_magnitude": int(args.cifar_randaugment_magnitude),
+            },
             "train": stats,
             "validation": val_stats,
             "validation_geometry": geometry_stats,
