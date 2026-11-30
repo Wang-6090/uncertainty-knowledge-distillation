@@ -9752,3 +9752,11 @@ NLL、Brier 和 ECE 有改善，但准确率没有达到预注册的 `+1.0 pp`�
 因此按方案停止，不启动任何学生 KD，不扫描 MixUp α，不读取/评估 unknown 或 test。校准改善
 是诊断发现，不覆盖预注册主要门槛，也不说明 MixUp 在其他设置中无效。完整机器可读报告：
 `analysis/team_a_teacher_mixup_pilot_20261129_s2186_known_only.json`。
+
+### 2026-11-30：ReLKD 文献与代码去重审计
+
+针对当前 Team A 不宜继续在相同 teacher/checkpoint 上扫描 KD 系数、温度或 target repair 的结论，筛查 Zhou et al. ECAI 2025《ReLKD: Inter-Class Relation Learning with Knowledge Distillation for Generalized Category Discovery》（arXiv:2512.07229）及作者公开 README/仓库文件树，并核对本地损失实现和 Team A 协议。ReLKD 用 coarse-grained 模块捕获层级类别关系，再向 target-grained 表征蒸馏；它不等同于本地 `relational_distance_distillation_loss` 的 batch 内 pairwise feature-distance transfer。本地已知标签 superclass SupCon 同样不是 coarse-to-target 蒸馏。
+
+但 ReLKD 的关系机制服务于含无标签 known/novel 混合数据的 GCD 发现阶段。若将其塞入当前 known-only teacher/student 实验，必须另造 coarse relation 来源，不能视为忠实复现；若落在 discovery pipeline，则需与并行负责者协调并先排除重复。GitHub license API 未找到 license 文件（404），公开文件树亦未列出 `LICENSE`，本阶段不复制/引入其代码。
+
+决定：不在 Team A 实现或启动 ReLKD 训练；记录为 discovery 方向候选，交由对应工作流确认是否已有层级关系机制。今天只做文献、仓库元信息与本地代码审阅，无代码/配置/模型改动、无训练运行。详细对照、边界与局限见 [`relkd_literature_screen_20261130.md`](docs/team_a_representation/relkd_literature_screen_20261130.md)。
