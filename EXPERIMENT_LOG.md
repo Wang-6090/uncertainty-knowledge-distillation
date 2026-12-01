@@ -8,14 +8,26 @@ decay `0.99` 的同轨迹 EMA checkpoint。训练 history 记录在线模型 bes
 known-validation accuracy `61.57%`，EMA best epoch `11`、accuracy `69.70%`。但训练进程
 退出后只确认到 `teacher.pt`、配置和 history；`teacher_ema.pt` 与 `split.pt` 均缺失，
 因此无法用保存权重重新测量 NLL 和表征几何，也无法确认 EMA 权重身份。history 的
-验证准确率不能替代 checkpoint 审计，故本次实验状态为**未完成/不晋级**，不训练学生、
-不扫描 EMA decay、不读取 unknown/test 结果，也不声称 EMA 有效。
+验证准确率不能替代 checkpoint 审计，故首轮状态为**未完成/不晋级**，不将其用于方法
+结论，不训练学生、不扫描 EMA decay，也不读取 unknown/test 结果。
 
 为降低训练结束阶段丢失关键模型的风险，修改 finalization：先保存带
 `finalization_complete=false` 标记的已选 EMA 权重，再计算已知类 prototypes/Gaussian
 stats；全部完成后覆盖为完整 checkpoint。只读审计器拒绝缺文件、未完成标记或缺统计量
-的 checkpoint。该代码改进不能恢复本次未落盘的 EMA 权重；是否重跑需另行决定。协议与
-详细状态见 [`teacher_ema_known_only_pilot_protocol_20261201.md`](docs/team_a_representation/teacher_ema_known_only_pilot_protocol_20261201.md)。
+的 checkpoint。用户随后要求继续，因此于新目录
+`runs/team_a_teacher_ema_20261201_s2188_retry1` 按原 seed/配置启动一次精确重跑，并完成了
+训练及独立 known-only checkpoint 审计。重跑产物齐全：在线 best epoch `11`，EMA best
+epoch `6`。同一组 3,000 已知验证样本上，在线准确率/NLL 为 `62.87% / 1.5716`，EMA 为
+`69.37% / 1.0896`；EMA 相对在线 `+6.50 pp` accuracy、NLL `−0.4820`、normalized
+within-class cosine distance `−0.0406`、between/total scatter `+0.1070`，四项预注册
+门槛全通过。split SHA 校验及 27,000/3,000 known-only 行数验证通过，未构造/迭代
+unknown/test 数据。机器审计报告为 git-ignored 的
+`analysis/team_a_teacher_ema_20261201_s2188_retry1_known_only.json`。
+
+结论仅为该 seed 同一训练轨迹上的 paired checkpoint-quality pilot 通过；不能外推为
+独立复现、student transfer 或新类发现收益。下一步先做另一个 semantic-hard split 的
+独立确认，EMA decay 不扫描；学生对照须待确认后另行预注册。协议与详细状态见
+[`teacher_ema_known_only_pilot_protocol_20261201.md`](docs/team_a_representation/teacher_ema_known_only_pilot_protocol_20261201.md)。
 
 ## 2026-11-27：冻结教师在 CE 错误样本上的类别排序互补性未过门
 

@@ -70,10 +70,27 @@ but these are not sufficient to evaluate NLL/representation gates or verify the
 saved EMA weights. Therefore the registered audit is incomplete and the pilot
 is **not promoted**. No student, unknown-class, or test evaluation was run.
 
-The finalization path has been hardened to persist the selected EMA weights
-before computing prototypes/Gaussian statistics, mark incomplete checkpoints,
-and have the audit reject incomplete artifacts. This recovery improvement does
-not retroactively complete the seed-`2188` run. Do not tune decay or train a
-student from its history. Any rerun requires an explicit decision because the
-original trained EMA weights were not preserved. The prior RandAugment result
-remains rejected and is not part of this comparison.
+The finalization path was hardened to persist the selected EMA weights before
+computing prototypes/Gaussian statistics, mark incomplete checkpoints, and
+have the audit reject incomplete artifacts. The first seed-`2188` run remains
+incomplete. After the user asked to continue, the exact registered recipe was
+rerun in `runs/team_a_teacher_ema_20261201_s2188_retry1`, with no changes to
+seed, data, hyperparameters, or gates.
+
+The retry completed and the read-only audit is saved locally at
+`analysis/team_a_teacher_ema_20261201_s2188_retry1_known_only.json` (analysis
+artifacts are git-ignored). Provenance passed: registered split SHA matched,
+27,000 known-train and 3,000 known-validation rows, and no unknown/test dataset
+was constructed or iterated. Best epochs were online `11` and EMA `6`. On the
+same validation examples, online accuracy/NLL were `62.87% / 1.5716`, while EMA
+was `69.37% / 1.0896`. EMA deltas were `+6.50 pp` accuracy, `−0.4820` NLL,
+`−0.0406` normalized within-class cosine distance, and `+0.1070`
+between/total scatter. All four registered gates passed.
+
+This passes only the paired checkpoint-quality pilot; it is not an independent
+confirmation and does not establish student-transfer or novel-discovery gains.
+The registered next step is a separate independent semantic-hard split
+confirmation. Do not tune EMA decay or inspect unknown/test results. A student
+transfer comparison must be registered and run only after confirmation.
+The prior RandAugment result remains rejected and is not part of this
+comparison.
