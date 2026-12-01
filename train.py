@@ -851,6 +851,15 @@ def build_parser():
     p.add_argument("--weight-decay", type=float, default=1e-4)
     p.add_argument("--alpha-unc", type=float, default=0.1)
     p.add_argument(
+        "--teacher-ema-decay",
+        type=float,
+        default=0.0,
+        help=(
+            "Opt-in per-step EMA shadow for known-only CIFAR-100 teachers. "
+            "Saves an additional teacher_ema.pt while preserving teacher.pt."
+        ),
+    )
+    p.add_argument(
         "--mixup-alpha",
         type=float,
         default=0.0,
@@ -4051,6 +4060,18 @@ def validate_teacher_randaugment_configuration(args):
         )
 
 
+def validate_teacher_ema_configuration(args):
+    decay = float(args.teacher_ema_decay)
+    if not np.isfinite(decay) or decay < 0.0 or decay >= 1.0:
+        raise ValueError("--teacher-ema-decay must be finite and in [0, 1)")
+    if decay > 0.0 and (
+        args.dataset.lower() != "cifar100" or not args.known_only_teacher_data
+    ):
+        raise ValueError(
+            "teacher EMA currently requires CIFAR-100 and --known-only-teacher-data"
+        )
+
+
 def fit_teacher(args):
     if args.structure_feature_dim < 0:
         raise ValueError("--structure-feature-dim must be non-negative")
@@ -4060,6 +4081,7 @@ def fit_teacher(args):
         )
     validate_teacher_mixup_configuration(args)
     validate_teacher_randaugment_configuration(args)
+    validate_teacher_ema_configuration(args)
     set_seed(args.seed if args.model_seed is None else args.model_seed)
     mixup_numpy_rng = (
         np.random.default_rng(args.seed + 424242) if args.mixup_alpha > 0.0 else None
@@ -4111,6 +4133,12 @@ def fit_teacher(args):
         rejection_feature_dim=args.rejection_feature_dim,
         structure_feature_dim=args.structure_feature_dim,
     ).to(device)
+    teacher_ema = None
+    if args.teacher_ema_decay > 0.0:
+        teacher_ema = copy.deepcopy(model).to(device)
+        teacher_ema.eval()
+        for parameter in teacher_ema.parameters():
+            parameter.requires_grad_(False)
     if args.freeze_encoder:
         freeze_encoder_parameters(model)
         args.freeze_bn_stats = True
@@ -4118,6 +4146,9 @@ def fit_teacher(args):
     best_acc = -1.0
     best_state = None
     best_epoch = 0
+    ema_best_acc = -1.0
+    ema_best_state = None
+    ema_best_epoch = 0
     history = []
     for epoch in range(args.epochs):
         angular_weight = scheduled_weight(
@@ -4165,12 +4196,21 @@ def fit_teacher(args):
             mixup_alpha=args.mixup_alpha,
             mixup_numpy_rng=mixup_numpy_rng,
             mixup_torch_generator=mixup_torch_generator,
+            ema_model=teacher_ema,
+            ema_decay=args.teacher_ema_decay if teacher_ema is not None else 0.99,
         )
         stats["angular_weight"] = angular_weight
         val_stats = evaluate_classification(model, val_loader, device)
         geometry_stats = evaluate_representation_geometry(
             model, val_loader, device, len(bundle.known_classes)
         )
+        ema_val_stats = None
+        ema_geometry_stats = None
+        if teacher_ema is not None:
+            ema_val_stats = evaluate_classification(teacher_ema, val_loader, device)
+            ema_geometry_stats = evaluate_representation_geometry(
+                teacher_ema, val_loader, device, len(bundle.known_classes)
+            )
         history.append({
             "epoch": epoch + 1,
             "training_transform": {
@@ -4180,8 +4220,15 @@ def fit_teacher(args):
             "train": stats,
             "validation": val_stats,
             "validation_geometry": geometry_stats,
+            **({
+                "ema_validation": ema_val_stats,
+                "ema_validation_geometry": ema_geometry_stats,
+                "teacher_ema_decay": float(args.teacher_ema_decay),
+            } if teacher_ema is not None else {}),
         })
         print(f"[teacher][{epoch+1}/{args.epochs}] {stats} {val_stats} {geometry_stats}")
+        if teacher_ema is not None:
+            print(f"[teacher-ema][{epoch+1}/{args.epochs}] {ema_val_stats} {ema_geometry_stats}")
         if args.save_epoch_checkpoints:
             epoch_dir = ensure_dir(args.work_dir)
             save_checkpoint(
@@ -4197,13 +4244,21 @@ def fit_teacher(args):
             best_acc = val_stats["known_acc"]
             best_state = copy.deepcopy(model.state_dict())
             best_epoch = epoch + 1
+        if teacher_ema is not None and ema_val_stats["known_acc"] > ema_best_acc:
+            ema_best_acc = ema_val_stats["known_acc"]
+            ema_best_state = copy.deepcopy(teacher_ema.state_dict())
+            ema_best_epoch = epoch + 1
     if best_state is not None:
         model.load_state_dict(best_state)
     run_dir = ensure_dir(args.work_dir)
     save_command_config(
         run_dir,
         args.command,
-        {**vars(args), "best_epoch": best_epoch, "best_val_known_acc": best_acc},
+        {
+            **vars(args), "best_epoch": best_epoch, "best_val_known_acc": best_acc,
+            **({"ema_best_epoch": ema_best_epoch, "ema_best_val_known_acc": ema_best_acc}
+               if teacher_ema is not None else {}),
+        },
     )
     save_json(run_dir / "train_history.json", history)
     proto_loader = build_loader(bundle.train, args.batch_size, False, args.num_workers)
@@ -4223,6 +4278,46 @@ def fit_teacher(args):
             "gaussian_stats": gaussian_stats,
         },
     )
+    if teacher_ema is not None and ema_best_state is not None:
+        teacher_ema.load_state_dict(ema_best_state)
+        # Persist the selected EMA weights before the comparatively expensive
+        # prototype/Gaussian-statistics passes. If finalization is interrupted,
+        # the trained model remains recoverable and auditable.
+        ema_checkpoint_path = run_dir / "teacher_ema.pt"
+        save_checkpoint(
+            teacher_ema,
+            ema_checkpoint_path,
+            extra={
+                "known_classes": list(bundle.known_classes),
+                "novel_classes": list(bundle.novel_classes),
+                "ema_decay": float(args.teacher_ema_decay),
+                "ema_best_epoch": int(ema_best_epoch),
+                "finalization_complete": False,
+            },
+        )
+        ema_prototypes = collect_prototypes(
+            teacher_ema, proto_loader, device, len(bundle.known_classes)
+        ).cpu()
+        ema_gaussian_stats = collect_diagonal_gaussian_stats(
+            teacher_ema, proto_loader, device, len(bundle.known_classes)
+        )
+        ema_gaussian_stats = {
+            key: torch.as_tensor(value, dtype=torch.float32)
+            for key, value in ema_gaussian_stats.items()
+        }
+        save_checkpoint(
+            teacher_ema,
+            ema_checkpoint_path,
+            extra={
+                "known_classes": list(bundle.known_classes),
+                "novel_classes": list(bundle.novel_classes),
+                "prototypes": ema_prototypes,
+                "gaussian_stats": ema_gaussian_stats,
+                "ema_decay": float(args.teacher_ema_decay),
+                "ema_best_epoch": int(ema_best_epoch),
+                "finalization_complete": True,
+            },
+        )
     torch.save({"known_classes": list(bundle.known_classes), "novel_classes": list(bundle.novel_classes)}, run_dir / "split.pt")
     print(f"saved to {ckpt_path} (best_epoch={best_epoch}, best_val_known_acc={best_acc:.4f})")
 

@@ -172,6 +172,7 @@ from train import (
     build_bundle_from_args,
     build_known_only_teacher_bundle,
     validate_teacher_mixup_configuration,
+    validate_teacher_ema_configuration,
     build_encoder_optimizer_groups,
     initialize_novel_head_kmeans,
     load_checkpoint,
@@ -740,6 +741,7 @@ class CommandLineTest(unittest.TestCase):
         )
         self.assertFalse(parse_args(["train_teacher"]).known_only_teacher_data)
         self.assertEqual(parse_args(["train_teacher"]).cifar_randaugment_ops, 0)
+        self.assertEqual(parse_args(["train_teacher"]).teacher_ema_decay, 0.0)
         self.assertFalse(parse_args(["train_teacher"]).paired_teacher_loader_rng)
         self.assertTrue(
             parse_args(["train_teacher", "--known-only-teacher-data"]).known_only_teacher_data
@@ -760,6 +762,26 @@ class CommandLineTest(unittest.TestCase):
         ])
         with self.assertRaisesRegex(ValueError, "hard-label auxiliaries"):
             validate_teacher_mixup_configuration(incompatible)
+
+    def test_teacher_ema_is_opt_in_and_known_only(self):
+        default = parse_args(["train_teacher"])
+        validate_teacher_ema_configuration(default)
+        valid = parse_args([
+            "train_teacher", "--dataset", "cifar100", "--known-only-teacher-data",
+            "--teacher-ema-decay", "0.99",
+        ])
+        validate_teacher_ema_configuration(valid)
+        with self.assertRaisesRegex(ValueError, "known-only-teacher-data"):
+            validate_teacher_ema_configuration(
+                parse_args(["train_teacher", "--teacher-ema-decay", "0.99"])
+            )
+        with self.assertRaisesRegex(ValueError, r"\[0, 1\)"):
+            validate_teacher_ema_configuration(
+                parse_args([
+                    "train_teacher", "--known-only-teacher-data",
+                    "--teacher-ema-decay", "1.0",
+                ])
+            )
 
     def test_known_only_teacher_bundle_constructs_no_unknown_or_test_dataset(self):
         class FakeKnownDataset:

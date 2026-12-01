@@ -1,5 +1,22 @@
 # 基于不确定性知识蒸馏的新类发现方法
 
+## 2026-12-01：EMA teacher pilot 工件未完整落盘，暂不作效果结论
+
+按预注册协议在 semantic-hard CIFAR-100 60/40 seed `2188` 上运行
+known-only ResNet-34 pretrained teacher，15 epochs、`alpha_unc=0.1`，同时维护
+decay `0.99` 的同轨迹 EMA checkpoint。训练 history 记录在线模型 best epoch `14`、
+known-validation accuracy `61.57%`，EMA best epoch `11`、accuracy `69.70%`。但训练进程
+退出后只确认到 `teacher.pt`、配置和 history；`teacher_ema.pt` 与 `split.pt` 均缺失，
+因此无法用保存权重重新测量 NLL 和表征几何，也无法确认 EMA 权重身份。history 的
+验证准确率不能替代 checkpoint 审计，故本次实验状态为**未完成/不晋级**，不训练学生、
+不扫描 EMA decay、不读取 unknown/test 结果，也不声称 EMA 有效。
+
+为降低训练结束阶段丢失关键模型的风险，修改 finalization：先保存带
+`finalization_complete=false` 标记的已选 EMA 权重，再计算已知类 prototypes/Gaussian
+stats；全部完成后覆盖为完整 checkpoint。只读审计器拒绝缺文件、未完成标记或缺统计量
+的 checkpoint。该代码改进不能恢复本次未落盘的 EMA 权重；是否重跑需另行决定。协议与
+详细状态见 [`teacher_ema_known_only_pilot_protocol_20261201.md`](docs/team_a_representation/teacher_ema_known_only_pilot_protocol_20261201.md)。
+
 ## 2026-11-27：冻结教师在 CE 错误样本上的类别排序互补性未过门
 
 为回答既有教师质量审计尚未量化的问题——CE 学生已经分错时，教师的完整类别排序

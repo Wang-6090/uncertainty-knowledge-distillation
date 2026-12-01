@@ -1596,6 +1596,8 @@ def train_one_epoch_teacher(
     mixup_alpha: float = 0.0,
     mixup_numpy_rng=None,
     mixup_torch_generator=None,
+    ema_model=None,
+    ema_decay: float = 0.99,
 ):
     mixup_alpha = float(mixup_alpha)
     if not math.isfinite(mixup_alpha) or mixup_alpha < 0.0:
@@ -1786,6 +1788,8 @@ def train_one_epoch_teacher(
         optimizer.zero_grad()
         loss.backward()
         optimizer.step()
+        if ema_model is not None:
+            update_ema_model(ema_model, model, decay=ema_decay)
         ce_meter.update(loss_ce.item(), images.size(0))
         unc_meter.update(loss_unc.item(), images.size(0))
         rejection_ce_meter.update(loss_rejection_ce.item(), images.size(0))
