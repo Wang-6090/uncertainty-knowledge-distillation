@@ -44,6 +44,20 @@ scatter 不下降超过 0.02）。训练只用 known-only 数据，不构造/遍
 student。通过仅支持两个 class split 上的 known-only teacher checkpoint 质量改善，随后才
 能另行预注册 student transfer。详细预案见上方协议文档。此处登记完成后方开始训练。
 
+确认训练已完成 15 epochs，在线 best epoch `13`、EMA best epoch `15`。两个 checkpoint、
+`split.pt`、history 与 config 均已落盘；使用只读 known-only 审计脚本在同一 3,000 个
+known-validation 样本上重载评测。在线 accuracy/NLL 为 `61.30% / 1.8120`，EMA 为
+`63.77% / 1.7195`；EMA 相对在线 accuracy `+2.47 pp`、NLL `−0.0925`、normalized
+within-class cosine distance `−0.0036`、between/total scatter `+0.0021`。四项预注册门槛
+全部通过。split SHA、27,000/3,000 known-only 行数及 checkpoint/history/config 一致性均
+通过；审计确认 unknown/test 数据集未构造、样本未迭代，且未训练 student。机器结果保留于
+git-ignored 的 `analysis/team_a_teacher_ema_20261201_s2189_confirmation_known_only.json`。
+
+因此 EMA teacher checkpoint 质量改善在 seed `2188` 和 `2189` 两个 class split 上均通过
+既定 known-only 门槛，支持进入一个**另行预注册**的 student-transfer 对照；这不是 student
+迁移改善或新类发现收益的证据，不得据此替换正式默认 teacher/KD 配方。decay 未扫描，
+未知/测试结果未用于训练、选模或结论。
+
 ## 2026-11-27：冻结教师在 CE 错误样本上的类别排序互补性未过门
 
 为回答既有教师质量审计尚未量化的问题——CE 学生已经分错时，教师的完整类别排序

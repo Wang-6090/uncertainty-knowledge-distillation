@@ -129,5 +129,33 @@ supports a reproducible known-only teacher-checkpoint quality improvement on
 two class splits, not student-transfer or novel-discovery benefit. Only then
 may a student-transfer comparison be separately registered.
 
-Status at registration: seed `2189` split artifacts have been generated; its
-hard split hash matches the value above. Training has not yet started.
+## Confirmation result (2026-12-01)
+
+The registered 15-epoch run completed in
+`runs/team_a_teacher_ema_20261201_s2189_confirmation`. Online best epoch was
+`13`; EMA best epoch was `15`. Both checkpoints, `split.pt`, history, and
+configuration were present. The read-only audit reloaded both checkpoints and
+evaluated the same 3,000 known-validation images. Online accuracy/NLL were
+`61.30% / 1.8120`; EMA values were `63.77% / 1.7195`. EMA-minus-online deltas:
+
+| Metric | Delta | Registered gate | Result |
+|---|---:|---:|---|
+| Known-validation accuracy | `+2.47 pp` | at least `+1 pp` | pass |
+| NLL | `−0.0925` | no worse than `+0.02` | pass |
+| Normalized within-class cosine distance | `−0.0036` | regression no more than `+0.02` | pass |
+| Between/total scatter | `+0.0021` | regression no worse than `−0.02` | pass |
+
+Provenance passed: the registered split SHA matched, the known-only protocol
+contained 27,000 train and 3,000 validation rows, online/EMA history and
+checkpoint epochs agreed, and the audit recorded that no unknown/test dataset
+was constructed or iterated. No student was trained. Machine-readable metrics
+are retained at
+`analysis/team_a_teacher_ema_20261201_s2189_confirmation_known_only.json`
+(git-ignored).
+
+**Decision:** the fixed EMA `0.99` checkpoint-quality comparison passes on two
+semantic-hard class splits. This supports a separately preregistered student-
+transfer comparison only. It does not establish student transfer, unknown
+detection, or novel-class discovery gains; it does not authorize changing the
+formal default teacher/KD recipe or scanning EMA decay. Unknown/test results
+were not used.
