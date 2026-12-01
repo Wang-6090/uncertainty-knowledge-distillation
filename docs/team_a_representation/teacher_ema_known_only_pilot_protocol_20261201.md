@@ -94,3 +94,40 @@ confirmation. Do not tune EMA decay or inspect unknown/test results. A student
 transfer comparison must be registered and run only after confirmation.
 The prior RandAugment result remains rejected and is not part of this
 comparison.
+
+## Independent-split confirmation (registered 2026-12-01)
+
+Because the seed-`2188` paired checkpoint pilot passed, test whether its EMA
+advantage reproduces on a fresh semantic-hard class split before any student
+transfer work. Use seed `2189`, generated with the existing
+`scripts/make_cifar100_splits.py` generator; semantic-hard split SHA-256 is
+`28E70D4F056BEBFFC6B1B0AB87462EF4BDF0ED8322F89003BE51C0E3AC65BE67`.
+This is an independent class split and known-validation partition; both
+checkpoints within the seed remain a paired same-trajectory comparison.
+
+Use the exact seed-`2188` recipe: CIFAR-100, known-only ResNet-34 pretrained,
+15 epochs, batch 64, image size 64, AdamW lr `0.001`, weight decay `0.0001`,
+`alpha_unc=0.1`, CIFAR transform, 4 workers, paired teacher-loader RNG, EMA
+decay `0.99`. Do not change losses, optimizer, augmentation, model selection,
+or EMA rule. Select online and EMA checkpoints separately by known-validation
+accuracy. Use a fresh output directory
+`runs/team_a_teacher_ema_20261201_s2189_confirmation`.
+
+Before training verify the split hash/class counts, 27,000/3,000 known-only
+rows, pretrained weights, CUDA availability, absent output/report paths,
+configuration, and that EMA finalization writes its checkpoint before
+statistics. Audit only the same known-validation examples with the existing
+known-only audit script. No unknown/test dataset may be constructed or
+iterated. No student is trained.
+
+Confirmation passes only if provenance is valid and all four paired gates
+from the pilot hold again: accuracy at least `+1.0 pp`; NLL delta no worse than
+`+0.02`; normalized within-class cosine-distance regression no more than
+`+0.02`; and between/total-scatter delta no worse than `−0.02`. If any gate
+fails, stop EMA promotion and do not tune decay. If all pass, the evidence
+supports a reproducible known-only teacher-checkpoint quality improvement on
+two class splits, not student-transfer or novel-discovery benefit. Only then
+may a student-transfer comparison be separately registered.
+
+Status at registration: seed `2189` split artifacts have been generated; its
+hard split hash matches the value above. Training has not yet started.

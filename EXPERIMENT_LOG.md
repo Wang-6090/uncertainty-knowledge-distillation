@@ -29,6 +29,21 @@ unknown/test 数据。机器审计报告为 git-ignored 的
 独立确认，EMA decay 不扫描；学生对照须待确认后另行预注册。协议与详细状态见
 [`teacher_ema_known_only_pilot_protocol_20261201.md`](docs/team_a_representation/teacher_ema_known_only_pilot_protocol_20261201.md)。
 
+### EMA 独立 split 确认预注册（seed 2189）
+
+seed 2188 配对 checkpoint pilot 通过后，为判断结果是否能跨 class split 复现，使用
+仓库既有 `scripts/make_cifar100_splits.py` 生成 semantic-hard seed `2189`，SHA-256
+`28E70D4F056BEBFFC6B1B0AB87462EF4BDF0ED8322F89003BE51C0E3AC65BE67`。这是独立类划分和
+known-validation partition，但每个 seed 内 online/EMA 仍是同一训练轨迹配对比较。预注册
+完全复用 seed 2188 的 recipe：known-only CIFAR-100、ResNet-34 pretrained、15 epochs、
+batch 64、64px、AdamW `lr=0.001 / wd=0.0001`、`alpha_unc=0.1`、CIFAR transform、4 workers、
+paired-loader RNG、EMA decay `0.99`；checkpoint 按各自 known-validation accuracy 选取。
+新输出目录为 `runs/team_a_teacher_ema_20261201_s2189_confirmation`。沿用四个 paired
+门槛（accuracy 至少 +1 pp、NLL 不恶化超过 0.02、类内距离不恶化超过 0.02、between/total
+scatter 不下降超过 0.02）。训练只用 known-only 数据，不构造/遍历 unknown/test，不训练
+student。通过仅支持两个 class split 上的 known-only teacher checkpoint 质量改善，随后才
+能另行预注册 student transfer。详细预案见上方协议文档。此处登记完成后方开始训练。
+
 ## 2026-11-27：冻结教师在 CE 错误样本上的类别排序互补性未过门
 
 为回答既有教师质量审计尚未量化的问题——CE 学生已经分错时，教师的完整类别排序
