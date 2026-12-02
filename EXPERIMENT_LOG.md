@@ -58,6 +58,24 @@ git-ignored 的 `analysis/team_a_teacher_ema_20261201_s2189_confirmation_known_o
 迁移改善或新类发现收益的证据，不得据此替换正式默认 teacher/KD 配方。decay 未扫描，
 未知/测试结果未用于训练、选模或结论。
 
+### EMA→student transfer screen 预注册（seed 2189）
+
+EMA 教师已在两个 semantic-hard split 上通过 known-only checkpoint 质量门后，按既有教师
+预算传递实验的 CE/KD-only、全 known-train、四 epoch student recipe，预注册一个 fresh-to-this-
+question 的单 split 迁移筛查。固定 seed 2189，同一 27,000 known-train/3,000 known-validation
+划分，三臂为 CE-only、standard KD + online teacher、standard KD + EMA teacher；两 KD 臂仅
+冻结教师 checkpoint 不同。学生 architecture/初始化 seed、数据顺序、优化器、温度、known-val
+accuracy 选模及训练预算相同；feature/rejection KD、辅助损失、unknown-pool training、拒识、
+calibration 和 discovery 全关闭。只审计 known-validation accuracy、NLL 和表征几何，并核对
+逐 epoch KD loss/gradient/分类头更新。不得构造/迭代 unknown/test，不调用 teacher fitting。
+
+EMA-KD 相比 online-KD 的预注册 screen 要求 accuracy 至少 +1 pp、NLL delta ≤ +0.02、类内距离
+delta ≤ +0.02、between/total scatter delta ≥ −0.02，且两个 KD 臂四轮机制均有效。只有 screen
+通过且 EMA-KD 相对 CE 的 accuracy 不低于 1 pp 以上、NLL 不恶化超过 0.05、两几何门也不过度
+退化，才另行注册下游检测/发现；否则停止，不扫 KD 权重、不更改默认。该阶段不声称发现收益。
+完整协议见 [`ema_teacher_student_transfer_protocol_20261201.md`](docs/team_a_representation/ema_teacher_student_transfer_protocol_20261201.md)，
+运行器为 `scripts/run_teacher_ema_student_transfer.py`。登记后再 dry-run 与训练。
+
 ## 2026-11-27：冻结教师在 CE 错误样本上的类别排序互补性未过门
 
 为回答既有教师质量审计尚未量化的问题——CE 学生已经分错时，教师的完整类别排序
@@ -9834,3 +9852,30 @@ CE-only 的 fine/coarse accuracy 为 seed 42 `71.53%/80.60%`、123 `72.53%/80.47
 只读审计报告为 `analysis/team_a_teacher_randaugment_20261130_s2187_known_only.json`，split SHA-256 为 `93B7D521DA352B6B562658B7A07D5B69B3BADF0478A431E0350DC22FD4F33BE0`。RandAugment 相对 control 的 NLL `+0.1030`、normalized within-class geometry `+0.0407`、between/total scatter `−0.0257`，均超过预注册门限；Brier/ECE 虽改善，但为描述性指标。provenance 通过，且未构造/遍历 unknown/test 数据。
 
 按停止规则，本 recipe 不晋级：不训练 student、不扫描增强强度/操作数、不读取 unknown/test 指标，也不修改默认配置。代码、协议、审计脚本和机器报告保留，明日从此状态继续。
+
+### 2026-12-02：EMA→student 迁移筛查完成并停止
+
+实现迁移 runner，并给 `train_student` 增加 opt-in `--known-only-student-data`，避免通用
+bundle 在 CE/KD 训练中构造 unknown pool/test。完成 Python 编译、`git diff --check` 和
+`tests/test_core_behaviors.py`（336 passed）；dry-run 确认三臂、seed 2189、27,000/3,000
+known train/validation、4 epochs、每轮 422 batches、零 teacher-fit calls，CUDA 可用。
+
+首轮暂停时 CE-only 与 standard-KD/online 两臂已完成，EMA-KD 臂未完成。之后通过 runner 的
+`--resume` 安全复用前两臂，仅续跑缺失 EMA-KD 臂；要求原 split、online/EMA teacher 哈希和已完成
+臂配置吻合，并拒绝部分/歧义产物。三臂最终均完成四轮，checkpoint 重载审计使用同一 3,000 条
+known-validation 样本。训练/审计期间 teacher-fit 调用数为零，unknown/test 数据未构造、未迭代。
+
+结果（CE-only / online-KD / EMA-KD）：known-validation accuracy 为 `73.37% / 71.70% / 71.67%`，
+NLL 为 `0.9422 / 1.0236 / 1.0152`，within-class normalized cosine distance 为
+`0.2310 / 0.2303 / 0.2252`，between/total scatter 为 `0.4404 / 0.4332 / 0.4399`。EMA-KD
+相对 online-KD 的 accuracy `−0.03 pp`、NLL `−0.0084`、类内距离 `−0.0051`、scatter `+0.0067`；
+两个 KD 臂四轮的 KD loss、KD gradient 与 classifier update 均非零，机制门通过。预注册 screen
+因未达到 accuracy `+1 pp` 失败。EMA-KD 相对 CE-only accuracy `−1.70 pp`、NLL `+0.0730`，亦
+未通过 CE 性能保护门。故停止这条迁移路径，不启动下游发现、不扫 KD 权重、不改默认方法；这
+只是 seed 2189 单 split screening，不代表 uncertainty-KD 或 EMA 的普遍结论。
+
+完整协议、停止规则和结果见 [`ema_teacher_student_transfer_protocol_20261201.md`](docs/team_a_representation/ema_teacher_student_transfer_protocol_20261201.md)。本地 gitignored 报告
+`analysis/team_a_ema_teacher_student_transfer_20261201_s2189.json` SHA-256 为
+`46DC3ED99388E1E7F774462AF55C2B273079BBAFF7566D10309ABFF488540E5E`；学生 source config SHA-256
+为 `652625664A29DD6C704D073AECAAB78FFCAE315E06B721D77A1DC361568236A4`。`train.py` 和 runner
+哈希见协议。本阶段没有将机器报告或 checkpoint 加入版本控制。

@@ -1052,6 +1052,11 @@ def build_parser():
     p = sub.add_parser("train_student")
     add_common(p)
     p.add_argument(
+        "--known-only-student-data",
+        action="store_true",
+        help="Construct only known-class CIFAR train/validation datasets; do not build unknown pool or test datasets.",
+    )
+    p.add_argument(
         "--rejection-gradient-conflict-mode",
         choices=["off", "project_auxiliary", "project_auxiliary_componentwise"],
         default="off",
@@ -3998,6 +4003,47 @@ def build_known_only_teacher_bundle(args):
     )
 
 
+def build_known_only_student_bundle(args):
+    """Construct only CIFAR known-class train/validation views for student fitting."""
+    known_classes, novel_classes = make_class_split(
+        list(range(100)), args.num_known, args.seed, args.split_path
+    )
+    profile = "cifar" if args.transform_profile == "auto" else args.transform_profile
+    train_full = OpenSetCIFAR100(
+        args.data_root,
+        known_classes,
+        train=True,
+        transform=build_transforms(args.image_size, train=True, profile=profile, cifar_stats="cifar100"),
+        download=args.download,
+        include_unknown=False,
+    )
+    validation_full = OpenSetCIFAR100(
+        args.data_root,
+        known_classes,
+        train=True,
+        transform=build_transforms(args.image_size, train=False, profile=profile, cifar_stats="cifar100"),
+        download=args.download,
+        include_unknown=False,
+    )
+    known_to_index = {int(label): index for index, label in enumerate(known_classes)}
+    known_labels = [
+        known_to_index[int(train_full.base.targets[source_index])]
+        for source_index in train_full.allowed_indices
+    ]
+    stratification_labels = known_labels if args.known_split_mode == "stratified" else None
+    train_indices, validation_indices = split_known_indices(
+        len(train_full), val_ratio=0.1, seed=args.seed, labels=stratification_labels
+    )
+    return SimpleNamespace(
+        train=Subset(train_full, train_indices),
+        val=Subset(validation_full, validation_indices),
+        open_val=None,
+        discovery_pool=None,
+        known_classes=known_classes,
+        novel_classes=novel_classes,
+    )
+
+
 def validate_teacher_mixup_configuration(args):
     """Fail before dataset/model allocation on unsupported MixUp recipes."""
     mixup_alpha = float(args.mixup_alpha)
@@ -4524,8 +4570,20 @@ def fit_student(args):
         raise ValueError(
             "reciprocal-point discovery loss requires --discovery-pool with a pure unknown pool"
         )
+    if getattr(args, "known_only_student_data", False):
+        if args.dataset.lower() != "cifar100":
+            raise ValueError("--known-only-student-data currently supports CIFAR-100 only")
+        if (args.discovery_pool or args.joint_discovery or args.open_val_ratio > 0.0
+                or args.calibration_ratio > 0.0):
+            raise ValueError(
+                "--known-only-student-data is incompatible with discovery, open validation, or calibration"
+            )
     set_seed(args.seed if args.model_seed is None else args.model_seed)
-    bundle = build_bundle_from_args(args)
+    bundle = (
+        build_known_only_student_bundle(args)
+        if getattr(args, "known_only_student_data", False)
+        else build_bundle_from_args(args)
+    )
     rejection_coarse_by_known_label = None
     if args.alpha_rejection_superclass_supcon > 0.0:
         if args.dataset.lower() != "cifar100":
