@@ -1,5 +1,31 @@
 # 基于不确定性知识蒸馏的新类发现方法
 
+## 2026-12-03：学生训练 loader RNG 重放审计未通过
+
+针对 12 月 2 日 15 轮预算筛查的前四轮复现失败，按单独预注册协议，
+在 CIFAR-100 semantic-hard seed `2189` 固定 split 上，对同一四轮
+ResNet-18 known-only CE recipe（`alpha_kd=0`）做两次独立拟合；只增加
+opt-in 的 `--dedicated-student-loader-rng`，每次使用新目录。协议先于拟合
+提交，dry-run、脚本编译、`git diff --check` 与核心测试通过。
+
+重放未通过：epoch 2 验证准确率差最大为 `0.767 pp`，四轮 CE 与未加权 KD
+诊断 loss 均有偏差，最终 checkpoint 最大参数绝对差为 `0.156913`。这里
+train KD 数值由公共训练 loop 作为诊断项记录；`alpha_kd=0`，没有参与 CE
+目标。独立只读控制确认相同 seed 下模型初始权重、完整 27,000 行 shuffle
+顺序和首个增强 batch 完全相同。运行环境未启用确定性算法（PyTorch
+deterministic algorithms 与 cuDNN deterministic 均为 false）。因此 loader
+generator 单独不足以保证端到端 replay；CUDA 算子非确定性或训练中的后续
+RNG 消耗是可能原因，但尚未被单独证明。结论不归因于训练预算或 KD 效果。
+
+数据隔离断言通过：未训练教师，未构造或迭代 unknown/test。机器报告及两组
+checkpoint/history 保留在 git-ignored 的 `analysis/` 与 `runs/`。不据此扫
+epoch、seed、KD 权重或方法；若未来重开预算比较，先另行预注册确定性 kernel
+replay 控制。协议见
+[`student_loader_replay_protocol_20261202.md`](docs/team_a_representation/student_loader_replay_protocol_20261202.md)。
+
+核心测试 `338 passed`，一条既有 warning。代码及协议当前提交为 `039bacc`；
+本节实验结果记录待提交。
+
 ## 2026-12-01：EMA teacher pilot 工件未完整落盘，暂不作效果结论
 
 按预注册协议在 semantic-hard CIFAR-100 60/40 seed `2188` 上运行

@@ -44,4 +44,35 @@ entry point expects its path; with CE-only objective it contributes no loss.
 
 ## Result
 
-Pending execution.
+Both four-epoch CE-only fits completed on the same fixed known-only data and
+GPU. They did **not** replay within the registered tolerance:
+
+| Epoch | Δ known accuracy (B−A) | Δ train CE | Δ train KD (unweighted diagnostic) |
+|---:|---:|---:|---:|
+| 1 | +0.033 pp | −0.000557 | −0.008115 |
+| 2 | −0.767 pp | −0.007154 | +0.004478 |
+| 3 | +0.033 pp | −0.001766 | −0.008165 |
+| 4 | +0.133 pp | −0.006095 | +0.018656 |
+
+The checkpoint tensors were not equal; maximum absolute parameter difference
+was `0.156913`. Thus the registered replay gate failed. The raw train-KD
+diagnostic is logged by the shared training loop but `alpha_kd=0`, so KD did
+not contribute to either objective. No unknown/test data was constructed or
+iterated, and the result is not a method comparison.
+
+Post-run controls confirmed that a fresh reconstruction with the same seed
+produces exactly identical student initialization, the same complete 27,000-row
+shuffled sample order, and an identical first augmented batch. The runtime had
+`torch.use_deterministic_algorithms=False` and
+`torch.backends.cudnn.deterministic=False`. These checks narrow the remaining
+suspects toward later augmentation/RNG interactions or CUDA kernel
+nondeterminism, but do not establish a sole cause. The dedicated loader
+generator alone is therefore insufficient evidence of full training replay.
+
+Machine report (git-ignored):
+`analysis/team_a_student_loader_replay_20261202_s2189.json`. Both trained
+checkpoints and histories are retained under
+`runs/team_a_student_loader_replay_20261202_s2189_replay_{a,b}`. Next, if a
+budget comparison is reopened, separately register an opt-in deterministic
+kernel replay control before spending compute; do not infer budget effects
+from the failed 15-epoch screen.
