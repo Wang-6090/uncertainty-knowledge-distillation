@@ -1,5 +1,29 @@
 # 基于不确定性知识蒸馏的新类发现方法
 
+## 2026-12-03：启用 CUDA 确定性设置后，学生训练完全重放通过
+
+承接 loader-only 重放失败审计，先登记单因素复现控制：保持 seed `2189`、
+固定 semantic-hard split、四轮 known-only ResNet-18 CE 配置、专用 loader
+generator、初始化/数据划分/增强/优化器/验证门槛不变，只启用
+`torch.use_deterministic_algorithms(True)`、cuDNN deterministic、关闭
+benchmark/TF32，并在启动 Python 前设置 `CUBLAS_WORKSPACE_CONFIG=:4096:8`。
+固定 split SHA、source config 与 teacher path 在 runner 中校验；teacher
+仅为共享入口要求提供路径，`alpha_kd=0`，未训练教师。
+
+两次独立新目录拟合均顺利完成，无不支持的非确定性算子异常。四轮
+known-validation accuracy、train CE 与未加权 train-KD 诊断完全一致；最终
+所有 checkpoint 张量逐元素一致（最大绝对差 `0.0`），均选择 epoch 4，
+known-val accuracy `72.70%`。KD 关闭，因此其记录值不参与目标。未构造或
+迭代 unknown/test 数据。实验支持确定性开关足以让该固定设备/配置精确重放；
+不能据此宣称定位到唯一 CUDA 算子根因，也不能追认此前 15 轮预算筛查有效。
+
+机器报告（git-ignored）为
+`analysis/team_a_student_deterministic_replay_20261203_s2189.json`，checkpoint
+与 history 保留于 `runs/team_a_student_deterministic_replay_20261203_s2189_replay_{a,b}`。
+协议见
+[`student_deterministic_replay_protocol_20261203.md`](docs/team_a_representation/student_deterministic_replay_protocol_20261203.md)。
+代码/协议提交 `0f43451` 已推送；本次结果日志待提交。
+
 ## 2026-12-03：学生训练 loader RNG 重放审计未通过
 
 针对 12 月 2 日 15 轮预算筛查的前四轮复现失败，按单独预注册协议，
