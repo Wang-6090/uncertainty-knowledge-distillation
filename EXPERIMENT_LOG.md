@@ -9901,3 +9901,9 @@ distance `−0.0072`、between/total scatter `+0.0080`。KD loss、KD 梯度与�
 `analysis/team_a_student_budget_extension_20261202_s2189.json` SHA-256 为
 `9FC452FB0F1F6CD07A937C869BFCAC73A786CD048409FB98C9F7A9258BBEACC3`。代码编译、`git diff --check`
 及 `tests/test_core_behaviors.py`（336 passed，1 条既有 warning）通过。
+
+后续源码复核发现 `fit_student` 的 shuffled train DataLoader 未传入独立 `torch.Generator`，shuffle
+与 worker base seed 因而共享 PyTorch 全局 RNG；现有训练也未启用 deterministic algorithms 或
+cuDNN deterministic。该可复现性控制缺口是曲线不一致的合理候选原因，但尚未隔离 CUDA kernel
+和 worker augmentation RNG 的贡献，不能宣称单一根因。预算筛查维持停止；未来先为训练 loader
+加 opt-in 独立 generator，并通过同配方重复前四轮 replay 门，再考虑新的预算对照。

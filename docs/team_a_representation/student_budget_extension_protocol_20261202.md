@@ -99,6 +99,27 @@ replay check or a true checkpoint continuation protocol before interpreting
 budget effects. This conclusion does not reopen the separately stopped EMA
 teacher path.
 
+## Reproducibility source audit
+
+The old and new student configs match in all training-recipe fields except
+the intended epoch budget and derived best-checkpoint/run-path fields. Source
+inspection found that `fit_student` constructs the shuffled training loader
+without a dedicated `torch.Generator`, unlike the optional paired-teacher
+loader path. `novel_discovery.pipeline.build_loader` therefore leaves shuffle
+and worker base-seed draws attached to PyTorch's global RNG stream. Model
+stochastic operations also use global RNG state. The training setup does not
+enable `torch.use_deterministic_algorithms` or cuDNN deterministic mode.
+
+This is a concrete reproducibility-control gap and a plausible contributor to
+the observed mismatch; it does not prove the sole cause. CUDA kernel
+nondeterminism and worker/augmentation RNG behavior were not separately
+isolated. Do not claim that the 15-epoch budget caused the apparent KD/CE
+convergence change. Before a future budget comparison, first add an opt-in
+dedicated train-loader generator seeded independently of model stochastic
+operations, then demonstrate repeated same-config first-four-epoch replay
+within a preregistered tolerance. Only after that gate passes should a new
+budget comparison be considered.
+
 The git-ignored machine report is
 `analysis/team_a_student_budget_extension_20261202_s2189.json` (SHA-256
 `9FC452FB0F1F6CD07A937C869BFCAC73A786CD048409FB98C9F7A9258BBEACC3`); the
