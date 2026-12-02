@@ -1,0 +1,64 @@
+# Known-only student-budget extension screen (2026-12-02)
+
+## Question and rationale
+
+Recent four-epoch student-transfer screens on seeds `2182`, `2185`, and `2189`
+all selected epoch 4 as the best known-validation-accuracy checkpoint. In
+several matched comparisons, CE and KD trajectories were still moving at that
+last observed epoch. This leaves a narrow unresolved confound: under the fixed
+four-epoch budget, does KD lose because its target is unhelpful, or because its
+optimization trajectory needs longer to approach the CE student? Prior work
+changed teacher budget, teacher recipe, KD scale, or teacher identity, but not
+the student budget. This one-split extension is exploratory and does not
+re-open the stopped EMA-teacher transfer path.
+
+## Registered comparison
+
+Use the already registered semantic-hard CIFAR-100 60/40 seed `2189` split,
+the frozen online teacher checkpoint from the existing 15-epoch known-only
+teacher run, and the established ResNet-18 student recipe. Compare only:
+
+| Arm | Objective | Teacher | Student epochs |
+|---|---|---|---:|
+| `ce_only` | CE, `alpha_kd=0` | same online checkpoint loaded but no KD contribution | 15 |
+| `standard_kd_online` | CE + standard logits KD, `alpha_kd=1` | same frozen online checkpoint | 15 |
+
+Both arms use all 27,000 known training rows, the same 3,000 known-validation
+rows, initialization seed, data-order seed, optimizer, learning rate,
+temperature, checkpoint selection (`known_acc`), and every other source-config
+setting. Only student epoch budget and the registered KD activation differ
+from the earlier four-epoch comparison; within this screen the arms differ
+only by KD activation. No teacher fitting, auxiliary loss, feature/rejection
+KD, calibration, discovery, unknown-pool construction, or unknown/test
+evaluation is permitted. Known-validation labels are used only through the
+existing epoch-wise known-accuracy checkpoint rule and final known-only audit.
+
+The runner must refuse existing outputs, record split/teacher/source hashes
+before training, and report a dry run before fitting. The first four epochs'
+known-validation accuracy and train CE/KD losses are compared descriptively
+with the registered four-epoch runs. A mismatch is reported, not silently
+treated as an exact continuation; because epoch count changes the saved
+configuration, this is a fresh 15-epoch fit rather than a resume.
+
+## Promotion and stop rule
+
+The exploratory budget screen passes only if both arms complete 15 epochs,
+the standard-KD mechanism has nonzero KD loss, KD gradient, and classifier
+updates in every epoch, first-four-epoch reproduction is confirmed within
+`1e-6` for validation accuracy and training CE/KD loss, and the best-checkpoint
+standard-KD student is within `1 pp` accuracy and `0.05` NLL of CE-only. This
+tests utility on this split; it is not a population estimate.
+
+Regardless of a pass, do not run unknown detection/discovery from this same
+split. A pass only permits a separately pre-registered fresh-split budget
+confirmation. If any gate fails, stop this budget-extension hypothesis without
+scanning epochs, learning rates, KD weights, or temperatures. The earlier EMA
+transfer stop decision remains unchanged.
+
+## Reproduction
+
+Runner: `scripts/run_student_budget_extension.py`; tag
+`team_a_student_budget_extension_20261202_s2189`. Four-epoch comparison
+artifacts are the CE-only and standard-KD/online runs under
+`runs/team_a_ema_teacher_student_transfer_20261201_s2189_*`. The split and
+frozen online teacher are the exact registered inputs from that screen.
