@@ -171,6 +171,7 @@ from novel_discovery.pipeline import (
 from train import (
     build_bundle_from_args,
     build_known_only_teacher_bundle,
+    build_student_train_loader,
     validate_teacher_mixup_configuration,
     validate_teacher_ema_configuration,
     build_encoder_optimizer_groups,
@@ -731,7 +732,56 @@ class ErrorNeighborhoodAuditTest(unittest.TestCase):
         self.assertAlmostEqual(summary["mean_topk_purity_for_predicted_class"], 0.5)
 
 
+class _RandomWorkerDataset(torch.utils.data.Dataset):
+    def __len__(self):
+        return 31
+
+    def __getitem__(self, index):
+        return torch.tensor(index), torch.rand(())
+
+
 class CommandLineTest(unittest.TestCase):
+
+    def test_dedicated_student_loader_rng_is_opt_in_and_reproducible(self):
+        self.assertFalse(parse_args(["train_student"]).dedicated_student_loader_rng)
+        args = parse_args([
+            "train_student", "--seed", "2189", "--dedicated-student-loader-rng",
+            "--batch-size", "7", "--num-workers", "0",
+        ])
+        dataset = torch.utils.data.TensorDataset(torch.arange(31))
+
+        def order(seed, perturb_global_rng=False):
+            local_args = copy.copy(args)
+            local_args.seed = seed
+            if perturb_global_rng:
+                torch.rand(97)
+            loader = build_student_train_loader(dataset, local_args)
+            return torch.cat([batch[0] for batch in loader])
+
+        first = order(2189)
+        replay = order(2189, perturb_global_rng=True)
+        other_seed = order(2190)
+        self.assertTrue(torch.equal(first, replay))
+        self.assertFalse(torch.equal(first, other_seed))
+
+        worker_args = copy.copy(args)
+        worker_args.num_workers = 2
+        worker_first = list(build_student_train_loader(_RandomWorkerDataset(), worker_args))
+        torch.rand(113)
+        worker_replay = list(build_student_train_loader(_RandomWorkerDataset(), worker_args))
+        self.assertTrue(torch.equal(torch.cat([batch[0] for batch in worker_first]),
+                                    torch.cat([batch[0] for batch in worker_replay])))
+        self.assertTrue(torch.equal(torch.cat([batch[1] for batch in worker_first]),
+                                    torch.cat([batch[1] for batch in worker_replay])))
+
+    def test_student_loader_keeps_legacy_global_rng_when_flag_is_off(self):
+        args = parse_args([
+            "train_student", "--seed", "2189", "--batch-size", "7", "--num-workers", "0",
+        ])
+        loader = build_student_train_loader(
+            torch.utils.data.TensorDataset(torch.arange(31)), args,
+        )
+        self.assertIsNone(loader.generator)
 
     def test_teacher_mixup_is_opt_in_and_default_off(self):
         self.assertEqual(parse_args(["train_teacher"]).mixup_alpha, 0.0)

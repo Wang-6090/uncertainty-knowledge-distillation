@@ -1057,6 +1057,14 @@ def build_parser():
         help="Construct only known-class CIFAR train/validation datasets; do not build unknown pool or test datasets.",
     )
     p.add_argument(
+        "--dedicated-student-loader-rng",
+        action="store_true",
+        help=(
+            "Give the shuffled student train loader its own seeded RNG for sample order "
+            "and worker seeds, isolated from model RNG consumption."
+        ),
+    )
+    p.add_argument(
         "--rejection-gradient-conflict-mode",
         choices=["off", "project_auxiliary", "project_auxiliary_componentwise"],
         default="off",
@@ -4044,6 +4052,21 @@ def build_known_only_student_bundle(args):
     )
 
 
+def build_student_train_loader(dataset, args):
+    """Build the student train loader, optionally isolating its RNG stream."""
+    generator = None
+    if getattr(args, "dedicated_student_loader_rng", False):
+        generator = torch.Generator(device="cpu")
+        generator.manual_seed(int(args.seed) + 0x5F3759DF)
+    return build_loader(
+        dataset,
+        args.batch_size,
+        True,
+        args.num_workers,
+        generator=generator,
+    )
+
+
 def validate_teacher_mixup_configuration(args):
     """Fail before dataset/model allocation on unsupported MixUp recipes."""
     mixup_alpha = float(args.mixup_alpha)
@@ -4629,7 +4652,7 @@ def fit_student(args):
         if args.paired_classification_views
         else bundle.train
     )
-    train_loader = build_loader(train_dataset, args.batch_size, True, args.num_workers)
+    train_loader = build_student_train_loader(train_dataset, args)
     val_loader = build_loader(bundle.val, args.batch_size, False, args.num_workers)
     open_checkpoint_loader = (
         build_loader(bundle.open_val, args.batch_size, False, args.num_workers)
