@@ -62,3 +62,7 @@ Runner: `scripts/run_student_budget_extension.py`; tag
 artifacts are the CE-only and standard-KD/online runs under
 `runs/team_a_ema_teacher_student_transfer_20261201_s2189_*`. The split and
 frozen online teacher are the exact registered inputs from that screen.
+After registration, the first execution was interrupted before either arm's
+artifacts were present; the protocol record remained. The runner therefore
+supports `--resume` only after verifying source/teacher/split hashes and
+completed-arm configs, reuses complete arms, and rejects partial artifacts.

@@ -126,8 +126,11 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     }
     protocol_path = ROOT / "analysis" / f"{args.tag}_s{args.seed}_protocol.json"
     output_path = resolved_path(args.output)
-    existing = [path for path in [*run_dirs.values(), protocol_path, output_path] if path.exists()]
-    if existing:
+    existing_runs = [path for path in run_dirs.values() if path.exists()]
+    if output_path.exists():
+        raise FileExistsError(f"refusing to overwrite audit output: {output_path}")
+    if existing_runs and not args.resume:
+        existing = existing_runs
         raise FileExistsError("refusing to overwrite registered outputs: " + ", ".join(map(str, existing)))
 
     data_root = Path(source["data_root"])
@@ -170,8 +173,48 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         "teacher_checkpoint": {"path": str(teacher_checkpoint), "sha256": digest(teacher_checkpoint)},
         "runner_sha256": digest(Path(__file__).resolve()),
     }
-    write_json(protocol_path, protocol)
+    completed_arms: set[str] = set()
+    if protocol_path.is_file():
+        prior = read_json(protocol_path)
+        checks = {
+            "seed": args.seed,
+            "split_sha256": split_sha,
+            "student_epochs": args.student_epochs,
+            "teacher_fit_calls": 0,
+            "unknown_test_dataset_constructed": False,
+            "source_config": protocol["source_config"],
+            "teacher_config": protocol["teacher_config"],
+            "teacher_checkpoint": protocol["teacher_checkpoint"],
+        }
+        if any(prior.get(key) != expected for key, expected in checks.items()):
+            raise ValueError("existing protocol record does not match this registered run")
+        for arm, run_dir in run_dirs.items():
+            artifacts = [run_dir / name for name in ("student.pt", "train_history.json", "train_student_config.json")]
+            present = [path.is_file() for path in artifacts]
+            if all(present):
+                saved = read_json(artifacts[2])
+                if (int(saved.get("seed", -1)) != args.seed
+                        or int(saved.get("epochs", -1)) != args.student_epochs
+                        or resolved_path(saved.get("split_path", "")) != split_path
+                        or float(saved.get("alpha_kd", -1)) != float(configs[arm]["alpha_kd"])
+                        or saved.get("kd_mode") != "standard"
+                        or not saved.get("known_only_student_data", False)):
+                    raise ValueError(f"completed arm config is inconsistent: {arm}")
+                history = read_json(artifacts[1])
+                if len(history) != args.student_epochs:
+                    raise ValueError(f"completed arm history is incomplete: {arm}")
+                completed_arms.add(arm)
+            elif any(present):
+                raise FileExistsError(f"incomplete artifacts exist for {arm}; refusing unsafe resume")
+            elif run_dir.exists() and any(run_dir.iterdir()):
+                raise FileExistsError(f"unrecognized partial output exists for {arm}: {run_dir}")
+        protocol = prior
+    else:
+        write_json(protocol_path, protocol)
     for arm, config in configs.items():
+        if arm in completed_arms:
+            print(f"[seed={args.seed}] reuse completed {arm}; no retraining", flush=True)
+            continue
         print(f"[seed={args.seed}] train {arm} for {args.student_epochs} epochs; teacher fitting disabled", flush=True)
         fit_student(make_args(config, run_dirs[arm], teacher_checkpoint))
         for artifact in ("student.pt", "train_history.json", "train_student_config.json"):
@@ -294,11 +337,14 @@ def main() -> None:
     parser.add_argument("--eval-batch-size", type=int, default=128)
     parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--resume", action="store_true", help="Reuse verified completed arms from the matching protocol.")
     args = parser.parse_args()
     if args.output is None:
         args.output = str(ROOT / "analysis" / f"{args.tag}_s{args.seed}.json")
     if args.student_epochs != 15:
         parser.error("this registered screen fixes the student budget at 15 epochs")
+    if not args.resume and (ROOT / "analysis" / f"{args.tag}_s{args.seed}_protocol.json").exists() and not args.dry_run:
+        parser.error("matching protocol already exists; pass --resume to verify and continue it")
     result = run(args)
     print(json.dumps(result, indent=2, ensure_ascii=False))
 
