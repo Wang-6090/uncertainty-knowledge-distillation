@@ -9879,3 +9879,25 @@ NLL 为 `0.9422 / 1.0236 / 1.0152`，within-class normalized cosine distance 为
 `46DC3ED99388E1E7F774462AF55C2B273079BBAFF7566D10309ABFF488540E5E`；学生 source config SHA-256
 为 `652625664A29DD6C704D073AECAAB78FFCAE315E06B721D77A1DC361568236A4`。`train.py` 和 runner
 哈希见协议。本阶段没有将机器报告或 checkpoint 加入版本控制。
+
+### 2026-12-02：学生训练预算延长 known-only 筛查
+
+为检验反复四轮筛查是否过早截断学生优化，预注册 seed 2189 的 15-epoch CE-only / online
+standard-KD 两臂对照；固定 online teacher、split、学生架构与其余配方，仅延长学生预算并保留
+KD activation 对照。首次进程被外部中断且没有任何一臂产物；核实协议与输出目录后，在同一
+protocol 下补上哈希校验的安全恢复，再正式重跑。两臂最终均完成 15 轮；训练和 checkpoint
+重载评估仅使用 27,000 known-train / 3,000 known-validation，teacher-fit 为零，unknown/test
+数据未构造、未迭代。
+
+最佳 checkpoint 的 CE-only / online-KD known-validation accuracy 为 `74.17% / 73.73%`，NLL
+为 `0.9621 / 0.9291`；KD 相对 CE accuracy `−0.43 pp`、NLL `−0.0330`、normalized within-class
+distance `−0.0072`、between/total scatter `+0.0080`。KD loss、KD 梯度与分类头更新 15 轮均非零。
+但 15-epoch run 的前四轮没有复现原四轮 run：最大 validation accuracy 差异为 KD 第 2 轮
+`1.43 pp`，其余差异亦超过 `1e-6` 预注册容限。因此不能把这次表现解释为“只多训练 11 轮”带来
+的恢复；整体筛查门失败，不做下游发现或 epoch/学习率/KD 权重扫描。该结果指出后续预算对照
+必须有确定性增强/数据顺序重放或真正 checkpoint continuation 检查，才可解释训练预算因果效应。
+
+结果与限制见 [`student_budget_extension_protocol_20261202.md`](docs/team_a_representation/student_budget_extension_protocol_20261202.md)。gitignored 机器结果
+`analysis/team_a_student_budget_extension_20261202_s2189.json` SHA-256 为
+`9FC452FB0F1F6CD07A937C869BFCAC73A786CD048409FB98C9F7A9258BBEACC3`。代码编译、`git diff --check`
+及 `tests/test_core_behaviors.py`（336 passed，1 条既有 warning）通过。

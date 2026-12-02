@@ -66,3 +66,43 @@ After registration, the first execution was interrupted before either arm's
 artifacts were present; the protocol record remained. The runner therefore
 supports `--resume` only after verifying source/teacher/split hashes and
 completed-arm configs, reuses complete arms, and rejects partial artifacts.
+
+## Result and stop decision (2026-12-02)
+
+Both 15-epoch arms completed, and the best checkpoints were reloaded for the
+same 3,000 known-validation examples. No teacher was fitted and no
+unknown/test dataset was constructed or iterated.
+
+| Best-checkpoint metric | CE-only | Online standard-KD | KD minus CE |
+|---|---:|---:|---:|
+| Known-validation accuracy | 74.17% | 73.73% | −0.43 pp |
+| NLL | 0.9621 | 0.9291 | −0.0330 |
+| Normalized within-class cosine distance | 0.2359 | 0.2286 | −0.0072 |
+| Between/total scatter | 0.4359 | 0.4439 | +0.0080 |
+
+KD loss, KD-gradient norm, and classifier-update norm were positive in every
+epoch. The final utility comparison satisfies the exploratory bounds (within
+`1 pp` accuracy and no more than `0.05` NLL increase), but the required
+first-four-epoch trajectory reproduction failed. For example, the largest
+known-validation accuracy difference was `1.43 pp` at epoch 2 of the KD arm;
+other epoch/metric differences also exceed the registered `1e-6` tolerance.
+Thus the 15-epoch runs are not validated as continuations of the original
+four-epoch trajectories. The apparent recovery toward CE is hypothesis-
+generating only and cannot be attributed to the extra budget under this
+screen.
+
+The overall registered budget screen fails; do not run downstream
+detection/discovery or scan student epochs, learning rates, KD weights, or
+temperatures. This failed reproduction is itself useful process evidence:
+future multi-epoch comparisons need a deterministic augmentation/data-order
+replay check or a true checkpoint continuation protocol before interpreting
+budget effects. This conclusion does not reopen the separately stopped EMA
+teacher path.
+
+The git-ignored machine report is
+`analysis/team_a_student_budget_extension_20261202_s2189.json` (SHA-256
+`9FC452FB0F1F6CD07A937C869BFCAC73A786CD048409FB98C9F7A9258BBEACC3`); the
+protocol record is `analysis/team_a_student_budget_extension_20261202_s2189_protocol.json`.
+Runner SHA-256: `7D80C03F6B8699DFBE30986B947FB389E906545F95B1D6F129418D4CF28F7038`.
+The interrupted first attempt produced no completed arm artifacts; the
+verified rerun produced both full histories and reloadable checkpoints.
