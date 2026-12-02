@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -107,6 +108,8 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         "num_workers": int(config["num_workers"]),
         "device": config.get("device"),
         "backbone": config["backbone"],
+        "deterministic_kernels": bool(args.deterministic_kernels),
+        "cublas_workspace_config": os.environ.get("CUBLAS_WORKSPACE_CONFIG"),
         "arms": [str(path) for path in run_dirs],
         "alpha_kd": 0.0,
         "dedicated_student_loader_rng": True,
@@ -117,6 +120,18 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     }
     if args.dry_run:
         return dry_run
+
+    if args.deterministic_kernels:
+        if os.environ.get("CUBLAS_WORKSPACE_CONFIG") not in {":4096:8", ":16:8"}:
+            raise ValueError(
+                "deterministic replay requires CUBLAS_WORKSPACE_CONFIG=:4096:8 or :16:8 "
+                "set before Python starts"
+            )
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
+        torch.backends.cudnn.allow_tf32 = False
+        torch.backends.cuda.matmul.allow_tf32 = False
+        torch.use_deterministic_algorithms(True)
 
     protocol = {
         "purpose": "same-config known-only CE replay; no method comparison",
@@ -133,10 +148,22 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         "metrics_compared": ["known_acc", "train_ce", "train_kd"],
         "history_tolerance": args.tolerance,
         "checkpoint_comparison": "exact tensor equality",
+        "deterministic_kernels": bool(args.deterministic_kernels),
+        "determinism_settings": ({
+            "torch_use_deterministic_algorithms": True,
+            "cudnn_deterministic": True,
+            "cudnn_benchmark": False,
+            "cudnn_allow_tf32": False,
+            "cuda_matmul_allow_tf32": False,
+            "cublas_workspace_config": os.environ.get("CUBLAS_WORKSPACE_CONFIG"),
+        } if args.deterministic_kernels else None),
     }
     write_json(protocol_path, protocol)
     for label, run_dir in zip(("a", "b"), run_dirs):
-        print(f"[replay {label}] 4-epoch known-only CE fit; dedicated loader RNG", flush=True)
+        print(
+            f"[replay {label}] 4-epoch known-only CE fit; dedicated loader RNG; "
+            f"deterministic_kernels={args.deterministic_kernels}", flush=True,
+        )
         fit_student(make_args(config, run_dir, teacher_checkpoint))
         required = [run_dir / "student.pt", run_dir / "train_history.json", run_dir / "train_student_config.json"]
         absent = [path for path in required if not path.is_file()]
@@ -176,6 +203,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         "history_replay_pass": history_match,
         "checkpoint_tensors_exactly_equal": tensor_equal,
         "checkpoint_max_abs_delta": max_abs_checkpoint_delta,
+        "deterministic_kernels": bool(args.deterministic_kernels),
         "replay_pass": history_match and tensor_equal,
     }
     write_json(report_path, report)
@@ -193,6 +221,7 @@ def main() -> None:
     parser.add_argument("--output", default=None)
     parser.add_argument("--tolerance", type=float, default=1e-6)
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--deterministic-kernels", action="store_true")
     args = parser.parse_args()
     if args.seed != 2189 or args.tolerance < 0.0:
         parser.error("this replay protocol fixes seed 2189 and requires a non-negative tolerance")
