@@ -86,6 +86,17 @@ instance-level geometry the student should preserve, and there is no eligible
 fresh split/teacher pair. Do not use seed 2189 or engineering seed 2190 to
 screen it.
 
+The follow-up known-only fine-neighborhood audit is now complete on the older
+formal teacher/CE pairs (seeds 42, 123, 3407). On every pair, the teacher was
+below CE on macro same-label purity@5 by `9.06–11.34 pp` and hit@5 by
+`6.33–7.97 pp`; the predeclared screen passed `0/3` seeds. These are descriptive
+known-validation results on overlapping class splits and cannot establish
+novel-class behavior, but they remove the current teacher as a plausible
+positive CRD neighborhood anchor. Stop CRD with the available teachers rather
+than implementing its memory bank or reallocating another old seed. Full
+protocol and limits are in
+[`known_class_neighborhood_quality_audit_20261203.md`](known_class_neighborhood_quality_audit_20261203.md).
+
 If the input inventory later changes, the first permissible step is a
 read-only known-validation audit of same-class neighbor purity and local
 neighborhood structure for the matched teacher and CE student, with sample
@@ -107,3 +118,4 @@ closed-set CRD paper.
 - `kd_method_retrospective_20261123.md`
 - `student_epoch_boundary_resume_protocol_20261203.md`
 - `team_a_input_availability_audit_20261203.md`
+- `known_class_neighborhood_quality_audit_20261203.md`
