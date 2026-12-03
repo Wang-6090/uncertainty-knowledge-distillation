@@ -10102,3 +10102,9 @@ Need Not Be Entangled in One Representation Space*（arXiv:2611.28092v1，2026-1
 协调并另行预注册数据范围、基线、归属和评估门槛后才考虑复查。未运行训练、未构造或评估 unknown/test。
 详细筛选及限制见
 [`spectral_routing_gcd_literature_screen_20261203.md`](docs/team_a_representation/spectral_routing_gcd_literature_screen_20261203.md)。
+
+### 2026-12-03：DINOv2 frozen-feature teacher 候选筛选
+
+针对“更强的通用视觉预训练能否缓解教师迁移瓶颈”候选，审阅了 DINOv2 论文、官方仓库/模型卡及 HF `facebook/dinov2-base` 配置，并检查本机环境。DINOv2-S/14 为 21M 参数、B/14 为 86M；论文/官方资料称预训练使用 142M 无标签图像，但未提供可供本项目逐图核验的完整清单，无法排除 CIFAR-100 训练/验证图片或近重复进入预训练。模型卡支持 frozen feature/linear probe；CIFAR-100 原图为 32×32，而 ViT-S/14 需要预先固定 patch 兼容的上采样方案。当前机器有 PyTorch/CUDA 和约 7.4GB GPU 空闲显存，但无 DINO 权重，也未安装 timm/transformers；此次未下载权重、未改代码/数据、未训练。
+
+该方向虽区别于已有 ImageNet-pretrained ResNet-34 冻结教师试验，但后者已显示 teacher accuracy/NLL 改善伴随较弱的训练精度和几何指标；单看 known-validation 不能证明 KD 互补性，更不能证明新类结构被保留。seed 2190 明确仅作续训工程 replay，不可改作性能 split；当前也没有未使用的 split-teacher 对。故本次止于候选筛选，不宣称 DINOv2 有益。若重开，须先核验无并行 seed 分配，再在新 split（候选 seed 2191）上登记 known-only frozen DINOv2-S/14 vs frozen ImageNet-ResNet-34 linear-probe 对照，固定各自预处理，报告分类、NLL、校准和几何指标；不得构造 unknown/test。通过也仅可进入另行登记的 student-transfer 对照，不能作为 GCD 结果。详细筛选见 [`dinov2_teacher_candidate_screen_20261203.md`](docs/team_a_representation/dinov2_teacher_candidate_screen_20261203.md)。
