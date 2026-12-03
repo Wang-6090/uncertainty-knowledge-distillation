@@ -19,12 +19,15 @@ its [model card](https://github.com/facebookresearch/dinov2/blob/main/MODEL_CARD
 the [DINOv2 paper](https://arxiv.org/abs/2304.07193), and the Hugging Face
 `facebook/dinov2-base` model card/config. The official repository is Apache-2.0
 licensed and documents frozen feature extraction / linear classification as
-intended uses. It reports self-supervised pretraining on 142 million images;
-the reviewed public materials do not provide a complete per-image manifest
-that would let this project verify whether CIFAR-100 source images or exact
-near-duplicates occurred in pretraining. Treat any downstream result as using
-an externally pretrained model with unverified pretraining overlap, not as a
-leakage-free discovery result.
+intended uses. It reports self-supervised pretraining on 142 million images.
+More importantly, the paper's Appendix C, Table 18 lists CIFAR-100 as a source
+used for **retrieving pretraining data** (not as-is pretraining); Section 3
+describes retrieving uncurated web images similar to curated source images.
+The paper says near-duplicates of benchmark test/validation images are removed,
+but that does not establish exclusion of CIFAR-100 train images or their
+nearest-neighbor web images. No per-image manifest is provided to audit the
+resulting overlap. This is a material contamination risk for our CIFAR-100
+known/novel split, not merely an unknown caveat.
 
 The ViT-S/14 checkpoint is 21M parameters; ViT-B/14 is 86M. The inspected HF
 ViT-B config specifies 14-pixel patches and a 518-pixel nominal image size.
@@ -50,27 +53,24 @@ student KD gain. Therefore, merely replacing ResNet with a larger frozen
 backbone and reporting teacher accuracy would not close the central transfer
 question.
 
-DINOv2 is a distinct backbone/pretraining candidate, but it does not by itself
-solve the known-vs-novel pretraining-overlap concern, and a known-only linear
-probe cannot establish that its features preserve novel-class structure. The
-seed-2190 CIFAR run is reserved for engineering replay only and must not be
-reused as a performance split. At this audit, the repository contains no
-unused split/teacher pair; the current availability audit remains in force.
+DINOv2 is a distinct backbone, but its documented CIFAR-100 retrieval-based
+pretraining makes it a poor clean candidate for this project's CIFAR-100
+known/novel evaluation. A known-only linear probe would not resolve that
+pretraining contamination risk, nor establish preservation of novel-class
+structure. The seed-2190 CIFAR run is reserved for engineering replay only and
+must not be reused as a performance split. At this audit, the repository
+contains no unused split/teacher pair; the current availability audit remains
+in force.
 
 ## Decision and next-step gate
 
-Do not download weights or train from this paper/model-card screen alone. If
-the DINO candidate is revisited, first register a fresh known-only representation
-probe on a new split (next unused seed `2191` only after verifying no concurrent
-allocation). Compare a frozen DINOv2-S/14 linear probe against a frozen
-ImageNet-ResNet-34 linear probe on the exact same known train/validation rows;
-report model-specific preprocessing, class-balanced accuracy, overall accuracy,
-NLL, calibration, feature geometry, checkpoint/source hashes, and runtime/memory.
-Do not instantiate unknown/test datasets. A DINO pass may justify a separate
-student-transfer protocol, but cannot select or tune a discovery method and
-cannot support a novel-class claim. A transfer study must use its own fresh
-split and an explicit CE/student control. Stop if checkpoint provenance,
-known-only data isolation, or the predeclared comparison cannot be guaranteed.
+Do not download DINOv2 weights or train a DINOv2 teacher/student for the
+CIFAR-100 discovery line: its pretraining-data construction fails the clean
+overlap screen. Reconsider only for an explicitly contamination-tolerant
+engineering comparison whose conclusion is restricted to that pretrained
+feature extractor, not a GCD/generalization claim. A fresh seed or a known-only
+loader cannot repair pretraining-data overlap. The previously proposed seed
+2191 DINO-vs-ResNet probe is therefore withdrawn and must not be started.
 
-This is a candidate screen and future gate, not a registered training protocol
-or evidence that DINOv2 improves the project method.
+This is a literature/environment screen and stop decision, not a registered
+training protocol or evidence that DINOv2 improves the project method.
