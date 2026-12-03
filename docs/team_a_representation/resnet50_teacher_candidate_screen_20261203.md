@@ -119,8 +119,12 @@ the gitignored `analysis/team_a_resnet50_teacher_screen_20261203_s2192_protocol.
 and `analysis/team_a_resnet50_teacher_screen_20261203_s2192.json`; model
 artifacts remain under the corresponding gitignored `runs/` directories.
 
-The trainer config records the ResNet-34 best-validation accuracy as 0.616333,
-while the paired frozen audit re-evaluates its checkpoint at 0.616667 (one
-validation example). The registered gates use the same frozen-audit pass for
-both arms; preserve this small provenance discrepancy for follow-up rather
-than mixing training-time and audit-time metrics.
+The default frozen audit uses batch size 128 and records ResNet-34 accuracy
+0.616667, one example above the trainer's batch-size-64 value (0.616333). A
+read-only recheck of both frozen checkpoints with audit batch size 64 exactly
+reproduced the trainer accuracies (control 0.616333; candidate 0.586667); the
+NLL/geometry/neighborhood values and all pass/fail gates remained effectively
+unchanged. This localizes the one-example discrepancy to batch-size-dependent
+inference numerics, not a sample/split mismatch. The registered main result
+remains the preconfigured audit report; the batch-64 diagnostic is recorded in
+the gitignored `analysis/team_a_resnet50_teacher_screen_20261203_s2192_batch64_recheck.json`.
