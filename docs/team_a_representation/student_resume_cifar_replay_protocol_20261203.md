@@ -49,3 +49,37 @@ rerun with modified settings under this protocol; any repair or changed recipe
 requires a new protocol entry. The existing seed-2189 stop decisions remain
 in force.
 
+## Execution result (2026-12-03)
+
+The registered seed-2190 replay completed on CUDA and passed the primary
+engineering gate. Both trajectories contain 15 epochs. All per-epoch history
+values compare exactly; the selected `student.pt` checkpoints compare exactly;
+and the complete saved resume-state objects compare exactly, including online
+model, AdamW, history/best-checkpoint fields, RNG state and student-loader
+generator state. The runner performs these structural/tensor comparisons
+directly before writing `replay_pass=true`.
+
+The serialized `student_training_state.pt` file SHA-256 values are nevertheless
+different (`51DA3B02…F2F6` uninterrupted, `B9A0761F…2B39` resumed). These are
+container-byte hashes, not the equality gate: serialization bytes are not
+required to be canonical, while the loaded state trees and tensors passed
+exact comparison. Preserve this distinction when citing the report.
+
+Both configs have only `alpha_kd=1.0` as a nonzero numeric `alpha_*`; the
+student remained known-only and used the registered standard-logits-KD recipe.
+The fixed teacher checkpoint SHA-256 is
+`07FC429C…0DC4CD7`; the split SHA-256 is
+`23AC875E…6845481`. Best known-validation accuracy was `0.738` at epoch 7,
+recorded descriptively only and not used to select a treatment. The report
+confirms that no unknown/test dataset was constructed and no downstream
+discovery was run.
+
+This establishes an actual CIFAR-100 epoch-boundary engineering replay for this
+runtime and recipe. It is not evidence that longer training helps, that KD
+improves over CE, or that representation/new-class discovery improves. The
+machine report is gitignored at
+`analysis/team_a_student_resume_replay_20261203_s2190.json`; run checkpoints
+remain local and are not committed. Do not repeat this seed/recipe or promote
+the descriptive accuracy to a method claim. A future training-budget study
+needs its own pre-registered question and fresh split.
+

@@ -10070,3 +10070,20 @@ known-only teacher，再比较同配方 standard-KD 学生的 uninterrupted 15 e
 一致；不把准确率解释为 KD/长训效果，不运行 unknown/test、拒识或 discovery。split、teacher、两条
 学生轨迹及哈希校验通过前不进行性能解释。详细预注册协议见
 [`student_resume_cifar_replay_protocol_20261203.md`](docs/team_a_representation/student_resume_cifar_replay_protocol_20261203.md)。
+
+### 2026-12-03：fresh-split CIFAR continuation replay 完成
+
+seed `2190` 的真实 CIFAR-100 replay 按预注册设置完成。4 epoch 保存后在新进程续训至 15 epoch，
+与同 split、同 teacher、同初始化及确定性设置下的 uninterrupted 15 epoch 比较：15 轮 history
+逐项完全一致，选中的 `student.pt` 张量完全一致，完整 resume-state 对象（online model、AdamW、
+best-checkpoint/history、Python/NumPy/Torch RNG 与 student DataLoader generator state）也逐项精确一致；
+runner `replay_pass=true`。student 配置只有 `alpha_kd=1.0` 为非零 numeric `alpha_*`，训练和验证
+使用 27,000/3,000 known 样本；未构造 unknown/test dataset，也未跑 discovery。known-validation 最佳
+accuracy 为 `0.738`（epoch 7），仅作描述，不作方法结论。
+
+两个 `.pt` resume-state 文件的字节级 SHA-256 不同，但加载后 state tree/tensor 精确比较通过；序列化
+容器字节 hash 不是该实验的主门，不应误读为恢复不一致。完整值保存在 gitignored 机器报告
+`analysis/team_a_student_resume_replay_20261203_s2190.json`，协议及限制见
+[`student_resume_cifar_replay_protocol_20261203.md`](docs/team_a_representation/student_resume_cifar_replay_protocol_20261203.md)。
+结论限于该运行时/配方的 CIFAR epoch-boundary 工程恢复正确性，不证明长训、KD、表征或新类发现收益；
+不重跑该 seed，不把 checkpoint 或机器报告纳入 Git。后续预算研究需另行预注册并使用 fresh split。
