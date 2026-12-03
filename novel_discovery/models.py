@@ -31,6 +31,10 @@ class ResNetBackbone(nn.Module):
             weights = models.ResNet34_Weights.DEFAULT if pretrained else None
             base = models.resnet34(weights=weights)
             out_dim = base.fc.in_features
+        elif name == "resnet50":
+            weights = models.ResNet50_Weights.DEFAULT if pretrained else None
+            base = models.resnet50(weights=weights)
+            out_dim = base.fc.in_features
         else:
             raise ValueError(f"Unsupported backbone: {name}")
         if cifar_stem:

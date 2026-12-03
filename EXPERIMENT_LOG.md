@@ -1,5 +1,11 @@
 # 基于不确定性知识蒸馏的新类发现方法
 
+## 2026-12-03：ResNet-50 已知类教师候选筛查预注册
+
+现有 ResNet-34 教师在已知类近邻质量和标准 KD 学生迁移上均未显示可靠优势；EMA 教师的质量提升也未在 seed 2189 转化为学生准确率收益。为检验一个与旧路线不同、可证伪的教师假设，预注册在 CIFAR-100 semantic-hard 新 split seed `2192` 上比较匹配的 ImageNet-1K 预训练 ResNet-34 与 ResNet-50 教师。两臂固定 15 epochs、27,000/3,000 known train/validation、CIFAR transform、AdamW、`alpha_unc=0.1`，关闭 EMA，仅改变 backbone；unknown/test 不构造、不评估。
+
+ResNet-50 只有同时满足 known-validation accuracy 至少 `+1 pp`、NLL 不劣于 `+0.02`、within-class cosine distance 回退不超过 `0.02`、between/total scatter 下降不超过 `0.02`，且 macro purity@5 与 hit@5 均回退不超过 `0.02`，才进入独立登记的学生迁移阶段；否则停止该候选，不扫架构或超参。协议见 [`resnet50_teacher_candidate_screen_20261203.md`](docs/team_a_representation/resnet50_teacher_candidate_screen_20261203.md)。目前仅完成最小模型支持及 focused test（`2 passed`）；split、预训练权重和 teacher 训练尚未开始。
+
 ## 2026-12-03：DIAN-KD 文献机制审计预注册
 
 筛查新论文 DIAN-KD（arXiv:2612.03713v1）：其核心是 student 训练于增强视图、teacher
