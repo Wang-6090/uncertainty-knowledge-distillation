@@ -10041,9 +10041,11 @@ epoch-boundary resume，不支持 mid-epoch、跨设备/版本或任意复杂训
 
 在 CPU 上新增 interruption/resume 等价性 fixture：四轮 uninterrupted 与两轮保存后重新建模、
 加载 optimizer/RNG 再续两轮的每轮 loss、最终 student 参数、AdamW 状态及 loader RNG 完全一致；
-六种不支持配置拒绝测试通过。编译与 CLI 参数解析通过；`tests/test_student_training_state.py`
-为 `9 passed`，回归 `tests/test_core_behaviors.py tests/test_teacher_uncertainty_alignment.py`
-为 `347 passed, 1 warning`（既有 PyTorch requires-grad scalar 转换 warning）。本阶段没有生产
-训练、创建 split、构造 unknown/test 或评测发现结果；等价性只是 CPU toy fixture 的工程证据，
-不能解释成 CIFAR 学习或新类发现收益。协议见
+六种不支持配置拒绝测试通过。另以 in-memory known-only fixture、monkeypatched tiny model/data
+provider 跑过实际 `fit_student` 保存/恢复入口：两轮直跑与一轮+恢复到两轮的完整历史及最终
+checkpoint 参数逐项相同。集成预检最初发现通用 CLI 默认打开多个辅助损失，显式归零后才与纯 CE
+协议匹配。编译与 CLI 参数解析通过；新增两组测试共 `10 passed`，回归
+`tests/test_core_behaviors.py tests/test_teacher_uncertainty_alignment.py` 为 `347 passed, 1 warning`
+（既有 PyTorch requires-grad scalar 转换 warning）。本阶段没有 CIFAR 生产训练、创建 split、
+构造 unknown/test 或评测发现结果；等价性只是 CPU 工程证据，不能解释成 CIFAR 学习或新类发现收益。协议见
 [`student_epoch_boundary_resume_protocol_20261203.md`](docs/team_a_representation/student_epoch_boundary_resume_protocol_20261203.md)。

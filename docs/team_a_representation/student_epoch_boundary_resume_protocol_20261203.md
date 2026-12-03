@@ -43,7 +43,11 @@ save/resume options are explicitly supplied.
 2. A tiny deterministic training fixture compares an uninterrupted run with
    an epoch-boundary save/reload/resume run. Final model and optimizer tensors,
    sample/order-sensitive loss history, and RNG states must match exactly on
-   CPU. This tests the continuation mechanism, not CIFAR-100 performance.
+   CPU. A second integration smoke exercises `fit_student` itself using an
+   in-memory known-only fixture and monkeypatched tiny model/data provider; it
+   must reproduce the same two-epoch history and final checkpoint after a
+   one-epoch save/reload/resume. These test continuation wiring, not CIFAR-100
+   performance.
 3. Existing student and core tests, Python compilation, CLI parsing, and
    `git diff --check` must pass.
 4. No production training, new split, unknown/test construction, discovery
