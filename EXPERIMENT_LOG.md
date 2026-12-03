@@ -9957,3 +9957,16 @@ distance `−0.0072`、between/total scatter `+0.0080`。KD loss、KD 梯度与�
 cuDNN deterministic。该可复现性控制缺口是曲线不一致的合理候选原因，但尚未隔离 CUDA kernel
 和 worker augmentation RNG 的贡献，不能宣称单一根因。预算筛查维持停止；未来先为训练 loader
 加 opt-in 独立 generator，并通过同配方重复前四轮 replay 门，再考虑新的预算对照。
+### 2026-12-03：学生 checkpoint 真续训可行性审计
+
+在 deterministic replay 两臂完全重放后，只读检查学生训练 checkpoint 能否支持真正的
+epoch-4 → epoch-15 续训。`fit_student` 会在本地新建 AdamW optimizer 并从 epoch 0 开始；
+`--save-epoch-checkpoints` 保存的是 epoch 模型权重、类别列表、epoch 和可选辅助头，没有
+optimizer、数据采样位置及 Python/NumPy/CPU/CUDA RNG 状态，训练入口也没有 resume/start-epoch
+参数。因此从 `student_epoch_4.pt` 载入后继续跑属于重置优化器/数据流的微调，不是原轨迹续训。
+
+决定：不重跑已失败的预算扩展筛查，不将 model-only warm start 宣称为 continuation，也不扫描
+epoch、学习率、KD 权重或温度。若要因果检验真实预算延长，先实现并测试包含 optimizer、采样器与
+随机状态的恢复格式，再做 uninterrupted-vs-resume 等价性检查；若开展固定 15 轮 CE/KD 对照，
+须作为不同研究问题独立登记。此次只读审计，没有训练、调参或构造 unknown/test 数据。细节见
+[`student_checkpoint_continuation_audit_20261203.md`](docs/team_a_representation/student_checkpoint_continuation_audit_20261203.md)。
