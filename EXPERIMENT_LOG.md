@@ -10087,3 +10087,18 @@ accuracy 为 `0.738`（epoch 7），仅作描述，不作方法结论。
 [`student_resume_cifar_replay_protocol_20261203.md`](docs/team_a_representation/student_resume_cifar_replay_protocol_20261203.md)。
 结论限于该运行时/配方的 CIFAR epoch-boundary 工程恢复正确性，不证明长训、KD、表征或新类发现收益；
 不重跑该 seed，不把 checkpoint 或机器报告纳入 Git。后续预算研究需另行预注册并使用 fresh split。
+
+### 2026-12-03：谱子空间 GCD 新文献的 Team A 范围审计
+
+在续训工程门通过后，检查了 Liu et al. 的新预印本 *When Recognition Meets Discovery: Learning
+Need Not Be Entangled in One Representation Space*（arXiv:2611.28092v1，2026-11-17）全文方法段，
+并与 Team A 既有 SupCon、prototype/class-center、logits/feature/relational KD 及 teacher reliability
+实验去重。论文将监督对比学习送入主谱子空间、将实例对比学习送入残差子空间，再以未知候选门控和
+关系聚合组织混合未标注池；其 distinctive claim 依赖 novel structure 与 discovery 训练信号，不是
+可直接移植到 Team A known-only teacher/student 的新损失。已知类诊断本身不能证明 residual 保留新类结构。
+
+决策：不在 Team A 实现 spectral routing/novelty gate/SRA，不对已停止的 seed 2189 做 post-hoc 重开，
+也不把仅用于工程验证的 seed 2190 改作性能试验。将该论文作为 discovery 分工的交叉参考；只有经过明确
+协调并另行预注册数据范围、基线、归属和评估门槛后才考虑复查。未运行训练、未构造或评估 unknown/test。
+详细筛选及限制见
+[`spectral_routing_gcd_literature_screen_20261203.md`](docs/team_a_representation/spectral_routing_gcd_literature_screen_20261203.md)。
