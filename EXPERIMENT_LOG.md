@@ -10027,3 +10027,23 @@ gitignored 机器结果 `analysis/team_a_student_deterministic_horizon_20261203_
 SHA-256 为 `3CB5D014BFD8CB5933D559CAAF5C3D9C59EC6EE8ABA710BE5A62BA63E42E3189`；protocol JSON
 SHA-256 为 `BB3E35FBE279CD4728FB156E40238175D2F5A8625E85D350F7900C88D56D8E21`。未将机器报告或
 checkpoint 加入版本控制。
+
+### 2026-12-03：known-only 学生 epoch-boundary continuation 基础设施
+
+依据前述 checkpoint 可行性审计，补上一个严格 opt-in 的真续训路径，目标是让未来能正确检验
+epoch-4→15 预算延长，而不是重复已停止的 seed 2189 实验。实现边界限定为 CIFAR-100
+known-only、`num_workers=0`、专用 student DataLoader RNG、known-accuracy checkpoint selection、
+关闭 student EMA/discovery/open validation/calibration 与全部辅助损失；仅允许 CE 和可选
+standard logits KD。超出范围的配置会在训练状态恢复前明确报错。每个完整 epoch 后原子保存
+online student、AdamW、epoch/history/best-checkpoint 状态、loader generator 以及 Python、NumPy、
+Torch CPU/CUDA RNG；resume 校验 split 类别、配方指纹和运行时版本/设备/确定性后端设置。只支持
+epoch-boundary resume，不支持 mid-epoch、跨设备/版本或任意复杂训练配方。
+
+在 CPU 上新增 interruption/resume 等价性 fixture：四轮 uninterrupted 与两轮保存后重新建模、
+加载 optimizer/RNG 再续两轮的每轮 loss、最终 student 参数、AdamW 状态及 loader RNG 完全一致；
+六种不支持配置拒绝测试通过。编译与 CLI 参数解析通过；`tests/test_student_training_state.py`
+为 `9 passed`，回归 `tests/test_core_behaviors.py tests/test_teacher_uncertainty_alignment.py`
+为 `347 passed, 1 warning`（既有 PyTorch requires-grad scalar 转换 warning）。本阶段没有生产
+训练、创建 split、构造 unknown/test 或评测发现结果；等价性只是 CPU toy fixture 的工程证据，
+不能解释成 CIFAR 学习或新类发现收益。协议见
+[`student_epoch_boundary_resume_protocol_20261203.md`](docs/team_a_representation/student_epoch_boundary_resume_protocol_20261203.md)。

@@ -82,6 +82,14 @@ from novel_discovery.pipeline import (
     update_ema_model,
 )
 from novel_discovery.utils import ensure_dir, load_json, save_json, set_seed
+from novel_discovery.student_training_state import (
+    capture_rng_state,
+    recipe_fingerprint,
+    restore_rng_state,
+    runtime_signature,
+    validate_resume_configuration,
+    write_resume_state,
+)
 from sklearn.isotonic import IsotonicRegression
 
 
@@ -1062,6 +1070,22 @@ def build_parser():
         help=(
             "Give the shuffled student train loader its own seeded RNG for sample order "
             "and worker seeds, isolated from model RNG consumption."
+        ),
+    )
+    p.add_argument(
+        "--save-student-training-state",
+        action="store_true",
+        help=(
+            "Opt in to epoch-boundary continuation snapshots. Supported only for "
+            "known-only CIFAR-100 CE/standard-KD runs with --num-workers 0."
+        ),
+    )
+    p.add_argument(
+        "--resume-student-training-state",
+        default=None,
+        help=(
+            "Resume a supported known-only student run from a saved epoch-boundary "
+            "training-state snapshot; all recipe settings except total epochs must match."
         ),
     )
     p.add_argument(
@@ -4392,6 +4416,7 @@ def fit_teacher(args):
 
 
 def fit_student(args):
+    validate_resume_configuration(args)
     if args.structure_feature_dim < 0:
         raise ValueError("--structure-feature-dim must be non-negative")
     if args.alpha_rejection_episode_pseudonovel < 0.0:
@@ -5008,6 +5033,73 @@ def fit_student(args):
     prototype_refresh_epochs = max(int(args.joint_prototype_refresh_epochs), 0)
     prototype_refresh_history = []
 
+    resume_path = getattr(args, "resume_student_training_state", None)
+    save_resume_state = bool(getattr(args, "save_student_training_state", False) or resume_path)
+    resume_output_path = (
+        Path(resume_path) if resume_path
+        else Path(args.work_dir) / "student_training_state.pt"
+    )
+    if save_resume_state and not resume_path and resume_output_path.exists():
+        raise FileExistsError(
+            f"refusing to overwrite existing student training state: {resume_output_path}"
+        )
+    resume_input_fingerprints = {}
+    if save_resume_state:
+        def sha256_file(input_path):
+            value = hashlib.sha256()
+            with input_path.open("rb") as handle:
+                for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                    value.update(chunk)
+            return value.hexdigest().upper()
+
+        for input_name, input_path in (
+            ("split", Path(args.split_path) if args.split_path else None),
+            ("teacher_checkpoint", Path(teacher_ckpt)),
+        ):
+            if input_path is not None:
+                if not input_path.is_file():
+                    raise FileNotFoundError(f"student resume input not found: {input_path}")
+                resume_input_fingerprints[input_name] = sha256_file(input_path)
+    start_epoch = 0
+    if resume_path:
+        state_path = Path(resume_path)
+        if not state_path.is_file():
+            raise FileNotFoundError(f"student training-state checkpoint not found: {state_path}")
+        resume_state = torch.load(state_path, map_location="cpu", weights_only=False)
+        if not isinstance(resume_state, dict):
+            raise ValueError("student training-state checkpoint must be a mapping")
+        expected_fingerprint = recipe_fingerprint(args)
+        if resume_state.get("format_version") != 1:
+            raise ValueError("unsupported student training-state format")
+        if resume_state.get("recipe_fingerprint") != expected_fingerprint:
+            raise ValueError("student resume recipe does not match the saved training state")
+        if resume_state.get("runtime_signature") != runtime_signature():
+            raise ValueError("student resume runtime differs from the saved training state")
+        if resume_state.get("input_fingerprints") != resume_input_fingerprints:
+            raise ValueError("student resume split or teacher checkpoint content has changed")
+        if (resume_state.get("known_classes") != list(bundle.known_classes)
+                or resume_state.get("novel_classes") != list(bundle.novel_classes)):
+            raise ValueError("student resume class lists do not match the current data split")
+        start_epoch = int(resume_state.get("next_epoch", -1))
+        if not 0 <= start_epoch <= int(args.epochs):
+            raise ValueError("student resume epoch is outside the requested training horizon")
+        required_state = {
+            "student", "optimizer", "rng", "history", "best_state",
+            "best_selection_score", "best_acc", "best_epoch",
+        }
+        if not required_state.issubset(resume_state):
+            raise ValueError("student training-state checkpoint is incomplete")
+        student.load_state_dict(resume_state["student"], strict=True)
+        optim.load_state_dict(resume_state["optimizer"])
+        history = resume_state["history"]
+        best_state = resume_state["best_state"]
+        best_selection_score = float(resume_state["best_selection_score"])
+        best_acc = float(resume_state["best_acc"])
+        best_epoch = int(resume_state["best_epoch"])
+        if len(history) != start_epoch:
+            raise ValueError("student resume history length does not match the next epoch")
+        restore_rng_state(resume_state["rng"], train_loader.generator)
+
     def sync_pseudo_target_novel_head():
         """Keep the EMA pseudo-label head aligned with refreshed prototypes."""
         if joint_pseudo_target_novel_head is None or novel_head is None:
@@ -5038,7 +5130,7 @@ def fit_student(args):
         and prototype_warmup == 0
     ):
         prototype_init_stats = refresh_novel_prototypes(0, "initial")
-    for epoch in range(args.epochs):
+    for epoch in range(start_epoch, args.epochs):
         if (
             novel_head is not None
             and args.joint_prototype_init in {"kmeans", "kmeans_candidates"}
@@ -5631,6 +5723,29 @@ def fit_student(args):
             )
             best_epoch = epoch + 1
             best_open_checkpoint_stats = open_checkpoint_stats
+        if save_resume_state:
+            if train_loader.generator is None:
+                raise RuntimeError("student resume requires a dedicated train-loader generator")
+            write_resume_state(
+                resume_output_path,
+                {
+                    "format_version": 1,
+                    "recipe_fingerprint": recipe_fingerprint(args),
+                    "runtime_signature": runtime_signature(),
+                    "input_fingerprints": resume_input_fingerprints,
+                    "known_classes": list(bundle.known_classes),
+                    "novel_classes": list(bundle.novel_classes),
+                    "next_epoch": epoch + 1,
+                    "student": student.state_dict(),
+                    "optimizer": optim.state_dict(),
+                    "rng": capture_rng_state(train_loader.generator),
+                    "history": history,
+                    "best_state": best_state,
+                    "best_selection_score": best_selection_score,
+                    "best_acc": best_acc,
+                    "best_epoch": best_epoch,
+                },
+            )
     if best_state is not None:
         student.load_state_dict(best_state)
     if novel_head is not None and best_novel_head_state is not None:
