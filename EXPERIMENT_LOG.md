@@ -10049,3 +10049,14 @@ checkpoint 参数逐项相同。集成预检最初发现通用 CLI 默认打开�
 （既有 PyTorch requires-grad scalar 转换 warning）。本阶段没有 CIFAR 生产训练、创建 split、
 构造 unknown/test 或评测发现结果；等价性只是 CPU 工程证据，不能解释成 CIFAR 学习或新类发现收益。协议见
 [`student_epoch_boundary_resume_protocol_20261203.md`](docs/team_a_representation/student_epoch_boundary_resume_protocol_20261203.md)。
+
+### 2026-12-03：Team A 后续实验输入可用性审计
+
+为判断能否基于新实现开展独立的 continuation 实验，只读核对
+`splits/semantic_hard`、Team A teacher run 目录及其配置中的 seed/split 来源，并与既有实验记录
+交叉核对。当前最新 split 为 seed `2189`，没有 seed `2190` 或更晚的新 split；可见的近期
+split/teacher 均已进入既有 pilot、confirmation、audit 或 seed-2189 停止分支。未找到未使用且
+split 匹配的 split-teacher 输入对。故本次不生成 split、不训练 teacher/student，也不借用已有 seed
+重开停止实验。续训功能目前仍只有 CPU fixture 等价性证据，不是 CIFAR 表现证据。未来若另行登记
+新实验，需先获得新 split 并完成 teacher 来源和 known-only 隔离核验。完整只读审计见
+[`team_a_input_availability_audit_20261203.md`](docs/team_a_representation/team_a_input_availability_audit_20261203.md)。
