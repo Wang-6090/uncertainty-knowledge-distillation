@@ -1,5 +1,33 @@
 # 基于不确定性知识蒸馏的新类发现方法
 
+## 2026-12-03：DIAN-KD 文献机制审计预注册
+
+筛查新论文 DIAN-KD（arXiv:2612.03713v1）：其核心是 student 训练于增强视图、teacher
+用同一样本的干净视图提供锚定软目标；完整方法还包含 logit standardization、matched
+view 和 mixup 分支。仓库已有双视图 student feature consistency，但并未建立这种有方向的
+clean-teacher / augmented-student 输入配对；已有 error repair、RandAugment teacher 与弱
+teacher诊断也不能替代该机制。因此不直接复制论文完整配方，而预注册一个无训练的先决条件
+审计：用两个已有 EMA teacher，在各自 3,000 个 known-validation 样本上比较 clean-view 与
+当前训练 crop/flip 三个独立增强视图的正确率、NLL、真类概率和预测变化。
+
+两个固定 split 的 SHA 已先行核实（seed 2188：
+`9E03E7472847A69D19FE10860BB1CF0C4A245030B417AE538B7A9E6278A17823`；seed 2189：
+`28E70D4F056BEBFFC6B1B0AB87462EF4BDF0ED8322F89003BE51C0E3AC65BE67`）。审计只构造
+CIFAR-100 train partition 中的 known-only 数据，标签仅用于推理后度量，不读未知池或测试集。
+只有 clean teacher 在两 seed 上均比增强 teacher 高至少 `1.0 pp` 且 NLL 至少低 `0.02`，
+才考虑单独预注册学生实验；否则停止该候选，不实现、不训练、不作发现评估。协议详见
+[`dian_kd_clean_anchor_teacher_audit_protocol_20261203.md`](docs/team_a_representation/dian_kd_clean_anchor_teacher_audit_protocol_20261203.md)。
+
+审计已按该协议执行：seed `2188` clean 相对三视图均值准确率 `+1.88 pp`、NLL `−0.0462`
+（单 split 通过）；seed `2189` 准确率仅 `+0.38 pp`、NLL 反而 `+0.0169`（未通过）。两组
+clean/aug top-1 disagreement 为 `18.39%/23.51%`，说明视图不稳定存在，但 clean target 的
+正确性/校准优势未跨 split 复现。预注册门未通过，按停止规则不写训练实现、不训练学生、不扫
+超参、不做 unknown/discovery 评估。两份机器报告 SHA-256 分别为
+`F15E9C53C9E29C0B2F7710E43AD9CEEBF88B3FFF85AFA755F9EC45F48F7DFC80` 与
+`C9178B53CB942F92ABA062DE1843332ACC345266C2590B55C8F49C6F3BE3C299`。运行器只构造 CIFAR-100
+train partition 的 known-only 数据，训练/测试/未知访问标志均为 false；编译、4 个专项测试、
+JSON 断言及 diff 检查通过。详细结果见上文所链协议。
+
 ## 2026-12-03：启用 CUDA 确定性设置后，学生训练完全重放通过
 
 承接 loader-only 重放失败审计，先登记单因素复现控制：保持 seed `2189`、
