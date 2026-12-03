@@ -9970,3 +9970,18 @@ epoch、学习率、KD 权重或温度。若要因果检验真实预算延长，
 随机状态的恢复格式，再做 uninterrupted-vs-resume 等价性检查；若开展固定 15 轮 CE/KD 对照，
 须作为不同研究问题独立登记。此次只读审计，没有训练、调参或构造 unknown/test 数据。细节见
 [`student_checkpoint_continuation_audit_20261203.md`](docs/team_a_representation/student_checkpoint_continuation_audit_20261203.md)。
+
+### 2026-12-03：登记确定性固定预算 CE/KD 对照（待运行）
+
+旧 15 轮筛查因前四轮不可重放而停止归因；之后的确定性 CE replay 已在
+seed `2189` 上完全通过。为回答不同的“固定 15 轮新拟合下 CE 与标准在线 KD
+如何比较”问题，登记新协议：复用通过的 CE 四轮锚点，先拟合同配方 KD 四轮锚点，
+再分别新拟合 CE/KD 各 15 轮；所有新拟合启用 deterministic kernels 与专用
+student loader RNG，前四轮历史须与对应锚点在 `1e-6` 内匹配，否则不解释长程差异。
+
+这不是 checkpoint continuation，不追认旧筛查，也不构成种子总体估计。仅使用固定
+semantic-hard seed `2189` 的 27,000 known-train/3,000 known-validation；禁止构造或
+评估 unknown/test，禁止 discovery、调参扫描或教师重训。协议见
+[`student_deterministic_horizon_pair_protocol_20261203.md`](docs/team_a_representation/student_deterministic_horizon_pair_protocol_20261203.md)，
+runner 为 `scripts/run_student_deterministic_horizon_pair.py`。运行前须完成 dry-run
+和测试；机器 protocol 写入后才开始训练。
