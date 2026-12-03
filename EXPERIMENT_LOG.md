@@ -9971,7 +9971,7 @@ epoch、学习率、KD 权重或温度。若要因果检验真实预算延长，
 须作为不同研究问题独立登记。此次只读审计，没有训练、调参或构造 unknown/test 数据。细节见
 [`student_checkpoint_continuation_audit_20261203.md`](docs/team_a_representation/student_checkpoint_continuation_audit_20261203.md)。
 
-### 2026-12-03：登记确定性固定预算 CE/KD 对照（待运行）
+### 2026-12-03：确定性固定预算 CE/KD 对照完成并停止
 
 旧 15 轮筛查因前四轮不可重放而停止归因；之后的确定性 CE replay 已在
 seed `2189` 上完全通过。为回答不同的“固定 15 轮新拟合下 CE 与标准在线 KD
@@ -9980,8 +9980,22 @@ seed `2189` 上完全通过。为回答不同的“固定 15 轮新拟合下 CE 
 student loader RNG，前四轮历史须与对应锚点在 `1e-6` 内匹配，否则不解释长程差异。
 
 这不是 checkpoint continuation，不追认旧筛查，也不构成种子总体估计。仅使用固定
-semantic-hard seed `2189` 的 27,000 known-train/3,000 known-validation；禁止构造或
-评估 unknown/test，禁止 discovery、调参扫描或教师重训。协议见
-[`student_deterministic_horizon_pair_protocol_20261203.md`](docs/team_a_representation/student_deterministic_horizon_pair_protocol_20261203.md)，
-runner 为 `scripts/run_student_deterministic_horizon_pair.py`。运行前须完成 dry-run
-和测试；机器 protocol 写入后才开始训练。
+semantic-hard seed `2189` 的 27,000 known-train/3,000 known-validation；没有构造或
+评估 unknown/test，没有 discovery、调参扫描或教师重训。CE-only 与 standard online-KD
+各完成一个新拟合 15 epoch；KD 四轮锚点与 CE 两次 replay 均通过确定性历史门，15 轮 KD
+每轮的 KD loss、KD 梯度及分类头更新均非零。两臂前四轮对照锚点的 known accuracy、train CE
+和未加权 train-KD 诊断全部精确一致（最大差异 `0.0`）。
+
+最佳 known-accuracy checkpoint 的 CE/KD accuracy 为 `74.93%/73.67%`（KD `−1.27 pp`），
+NLL 为 `1.0045/1.0185`（KD `+0.0140`）。KD 的 normalized within-class cosine distance
+改善 `0.0016`、between/total scatter 改善 `0.0109`，但 q95 类内距离增加 `0.0046`；辅助几何
+信号不抵消 primary accuracy 门失败，亦不证明新类发现收益。故停止本 seed 的固定预算
+standard-KD 分支：不跑未知检测/聚类，不扫 epoch 或 KD 权重、不改默认方法。任何后续都需
+单独登记并使用 fresh split；结果只代表该 split 的 exploratory screen。
+
+完整协议、结果和停止规则见
+[`student_deterministic_horizon_pair_protocol_20261203.md`](docs/team_a_representation/student_deterministic_horizon_pair_protocol_20261203.md)。
+gitignored 机器结果 `analysis/team_a_student_deterministic_horizon_20261203_s2189.json` 的
+SHA-256 为 `3CB5D014BFD8CB5933D559CAAF5C3D9C59EC6EE8ABA710BE5A62BA63E42E3189`；protocol JSON
+SHA-256 为 `BB3E35FBE279CD4728FB156E40238175D2F5A8625E85D350F7900C88D56D8E21`。未将机器报告或
+checkpoint 加入版本控制。

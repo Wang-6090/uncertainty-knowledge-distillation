@@ -75,3 +75,44 @@ New run directories and the git-ignored machine report use the tag
 `team_a_student_deterministic_horizon_20261203_s2189`. The result must record
 all input hashes, deterministic settings, four-epoch gates, paired validation
 metrics, and the explicit fixed-horizon/not-continuation interpretation.
+
+## Result and decision (2026-12-03)
+
+All validity gates passed. Both 15-epoch fresh fits exactly reproduced their
+corresponding four-epoch anchors for validation accuracy, train CE, and the
+unweighted train-KD diagnostic (all deltas `0.0`, tolerance `1e-6`). In the KD
+arm, KD loss, KD gradient norm, and classifier update norm were nonzero in
+each of the 15 epochs. The saved configs differed only in the registered
+`alpha_kd` treatment, horizon, and run/result metadata; all auxiliary-loss
+coefficients were zero. The known-only audit used the same 3,000 validation
+rows for both arms. No teacher fit occurred and no unknown/test data was
+constructed or evaluated.
+
+| Best known-accuracy checkpoint | CE only | Standard online KD | KD minus CE |
+|---|---:|---:|---:|
+| Best epoch | 8 | 12 | — |
+| Known-validation accuracy | 74.93% | 73.67% | -1.27 pp |
+| Known-validation NLL | 1.0045 | 1.0185 | +0.0140 |
+| Normalized within-class cosine distance | 0.2495 | 0.2479 | -0.0016 |
+| Within-class cosine distance, q95 | 0.4689 | 0.4735 | +0.0046 |
+| Nearest-center cosine distance | 0.2121 | 0.2283 | +0.0162 |
+| Normalized center margin | -0.0374 | -0.0196 | +0.0178 |
+| Between/total scatter ratio | 0.4160 | 0.4269 | +0.0109 |
+
+The primary accuracy gate (at least `+1 pp` versus CE) failed by `-1.27 pp`,
+and NLL also worsened. Several mean geometry summaries moved modestly in KD's
+favor, while the q95 within-class distance moved against it; these secondary
+changes do not override the primary gate or establish a discovery benefit.
+This is a valid fixed-horizon result on one registered semantic-hard split,
+not a population estimate and not a checkpoint-continuation result. Stop this
+standard-KD fixed-horizon branch here: do not run discovery/unknown/test
+evaluation on seed `2189`, scan KD weights or epochs, or change the default
+method. A follow-up would need a separate protocol and fresh registered split.
+
+The git-ignored machine result is
+`analysis/team_a_student_deterministic_horizon_20261203_s2189.json` (SHA-256
+`3CB5D014BFD8CB5933D559CAAF5C3D9C59EC6EE8ABA710BE5A62BA63E42E3189`). The
+machine protocol record is
+`analysis/team_a_student_deterministic_horizon_20261203_s2189_protocol.json`
+(SHA-256 `BB3E35FBE279CD4728FB156E40238175D2F5A8625E85D350F7900C88D56D8E21`).
+The result preserves the fixed-horizon and known-only interpretation boundary.
