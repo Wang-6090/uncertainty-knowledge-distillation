@@ -10060,3 +10060,13 @@ split 匹配的 split-teacher 输入对。故本次不生成 split、不训练 t
 重开停止实验。续训功能目前仍只有 CPU fixture 等价性证据，不是 CIFAR 表现证据。未来若另行登记
 新实验，需先获得新 split 并完成 teacher 来源和 known-only 隔离核验。完整只读审计见
 [`team_a_input_availability_audit_20261203.md`](docs/team_a_representation/team_a_input_availability_audit_20261203.md)。
+
+### 2026-12-03：fresh-split CIFAR continuation replay 协议登记
+
+针对续训功能目前只有 CPU fixture 证据、且本地没有新 split 的限制，登记一个单独的
+known-only 工程验证：为下一未用 seed `2190` 生成 semantic-hard split，训练同 split 的冻结
+known-only teacher，再比较同配方 standard-KD 学生的 uninterrupted 15 epoch 与 4 epoch 保存、
+新进程恢复到 15 epoch。唯一主要门是逐 epoch history、模型/AdamW/RNG/loader-generator 状态精确
+一致；不把准确率解释为 KD/长训效果，不运行 unknown/test、拒识或 discovery。split、teacher、两条
+学生轨迹及哈希校验通过前不进行性能解释。详细预注册协议见
+[`student_resume_cifar_replay_protocol_20261203.md`](docs/team_a_representation/student_resume_cifar_replay_protocol_20261203.md)。
