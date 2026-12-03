@@ -75,8 +75,52 @@ torchvision URL into the project cache; do not use paid/cloud resources.
 
 ## Status
 
-Protocol registered before generating the seed-`2192` split or starting any
-teacher fit. ResNet-50 model support and a focused gradient test are in place;
-the focused tests pass. Split generation, pretrained-weight acquisition,
-teacher fitting, known-only audit, and their results are pending. No training
-or unknown/test evaluation has yet been run under this protocol.
+Protocol was registered before generating the seed-`2192` split or starting
+any teacher fit. ResNet-50 support, the focused gradient test, split/data/hash
+preflight, and batch-64 CUDA forward/backward smoke test passed. Both 15-epoch
+teacher fits and the frozen known-only audit completed. The audit reloaded the
+best checkpoints and evaluated the same 3,000 known-validation rows against a
+27,000-row known-training retrieval bank. Its report records that no
+unknown/test dataset was constructed or iterated and no unknown/test result
+was used for selection.
+
+Official torchvision ImageNet-1K weights:
+
+| Backbone | URL | SHA-256 |
+|---|---|---|
+| ResNet-34 control | `https://download.pytorch.org/models/resnet34-b627a593.pth` | `B627A593BCBE140C234610266FE4F8AE95EA42FC881D091C9B6052E6B1D0590F` |
+| ResNet-50 candidate | `https://download.pytorch.org/models/resnet50-11ad3fa6.pth` | `11AD3FA62CA79E40ADDFD354A8EC4B7C75143B3038B8D2A807FBC68DEAB379CA` |
+
+The split SHA-256 is
+`1385710C222A506D018485243FD733DBF0E82C982F02DCFED27C73E097B74214`.
+Both selected checkpoints are epoch 15. Their SHA-256 values are
+`FD7AEB4F94CED4F51CC3418F771BD757EBC583DE3DAE7C7B562B57DDF298ACDF`
+(ResNet-34) and
+`5B9502B17DB4C5100CCE722E0D765C815DF74FF441D93A9F2F28D0B5AF4990E6`
+(ResNet-50).
+
+| Known-validation metric | ResNet-34 control | ResNet-50 candidate | Candidate − control |
+|---|---:|---:|---:|
+| Accuracy | 61.67% | 58.63% | −3.03 pp |
+| NLL | 2.0457 | 2.0226 | −0.0231 (better) |
+| Normalized within-class cosine distance | 0.2063 | 0.4323 | +0.2260 (worse) |
+| Between/total scatter | 0.3741 | 0.2303 | −0.1438 (worse) |
+| Macro same-label purity@5 | 0.6438 | 0.6423 | −0.0014 |
+| Same-label hit@5 | 0.8100 | 0.8173 | +0.0073 |
+
+The candidate failed three registered gates: accuracy improvement, within-class
+geometry regression, and scatter drop. NLL, macro purity@5, and hit@5 stayed
+within their gates. The result therefore rejects this ResNet-50 candidate
+under this matched recipe and split; it does not establish that all larger
+backbones are worse or say anything about novel-class transfer. No ResNet-50
+student/KD run, tuning, alternate-weight sweep, or unknown/test evaluation is
+authorized by this screen. The machine-readable protocol and result remain in
+the gitignored `analysis/team_a_resnet50_teacher_screen_20261203_s2192_protocol.json`
+and `analysis/team_a_resnet50_teacher_screen_20261203_s2192.json`; model
+artifacts remain under the corresponding gitignored `runs/` directories.
+
+The trainer config records the ResNet-34 best-validation accuracy as 0.616333,
+while the paired frozen audit re-evaluates its checkpoint at 0.616667 (one
+validation example). The registered gates use the same frozen-audit pass for
+both arms; preserve this small provenance discrepancy for follow-up rather
+than mixing training-time and audit-time metrics.
