@@ -10112,3 +10112,5 @@ Need Not Be Entangled in One Representation Space*（arXiv:2611.28092v1，2026-1
 ### 2026-12-03：Contrastive Representation Distillation 候选筛选
 
 审阅 Tian et al. 的 CRD（ICLR 2020）论文与作者 RepDistiller 仓库，并与本地实现去重。CRD 的同实例 teacher/student 正样本配对及跨 batch instance memory negatives 不同于本地当前批内距离 relational KD，故机制上不是简单重复；但论文重点是闭集压缩/CIFAR-100 分类，不直接支持 semantic-hard GCD。当前 teacher 在 rank complementarity 与两个 split 的固定 support-distance 诊断均未显示可靠优势；现有 15 轮 seed 2189 CE/KD 主门失败，seed 2190 仅是工程 replay，且无空闲 fresh split/匹配 teacher。另，续训 runner 明确不包含 CRD memory bank 的保存恢复。综合判断不实现、不训练、不复用旧 seed。若未来输入条件改变，先做已知验证集 teacher/CE 同类邻域结构只读审计；它仅筛查已知类信号，不代表新类迁移。任何 CRD 学生训练必须另行分配新 split，且 replay state 覆盖 memory bank、更新位置和随机状态。详细筛查见 [`crd_known_only_candidate_screen_20261203.md`](docs/team_a_representation/crd_known_only_candidate_screen_20261203.md)。
+
+后续只读核对现有代码，确认还没有符合该前置条件的同类邻域质量实现：`diagnose_teacher_student_geometry.py` 使用已知验证集但仅报告 CKA、距离相关和跨模型近邻重合，且固定指向旧 structure-representation pilot 路径；类条件邻域检测脚本会构建/读取 test split，仅适合既有回顾性检测审计，不可转作 CRD 的 known-only 筛查。未运行这些脚本或读取 test 指标。

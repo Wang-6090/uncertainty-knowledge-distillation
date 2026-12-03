@@ -67,10 +67,16 @@ passing a separate replay test.
 The existing read-only `scripts/diagnose_teacher_student_geometry.py` uses
 known validation only, but reports pairwise-distance correlation, linear CKA,
 and teacher/student neighbor overlap rather than whether each model's
-neighbors share the known fine label. The separate support-geometry audit
-constructs the fixed test split and is therefore not eligible to answer this
-precondition under the current known-only boundary. No existing artifact was
-reinterpreted as a class-neighborhood-quality result.
+neighbors share the known fine label; its run paths are also fixed to the
+older `structure_representation_pilot_s{seed}_{teacher,student}` layout. The
+other local scripts that compute label-conditional neighborhood summaries are
+not eligible substitutes: `scripts/diagnose_classconditional_local_density.py`
+builds train, calibration, and test loaders and reads test labels for its
+retrospective metrics, while `scripts/analyze_error_neighborhoods.py` groups
+rows using test labels. The separate support-geometry audit likewise
+constructs the fixed test split. None answers this CRD precondition within the
+current known-only boundary. No existing artifact was reinterpreted as a
+class-neighborhood-quality result.
 
 ## Decision and future boundary
 
