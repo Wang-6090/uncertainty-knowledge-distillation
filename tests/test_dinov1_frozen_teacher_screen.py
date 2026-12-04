@@ -3,17 +3,35 @@ import random
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 
 from scripts.run_dinov1_frozen_teacher_screen import (
+    DEFAULT_SEED,
     SEED,
     SPLIT,
     candidate_gates,
     capture_rng_state,
+    configure_seed,
     restore_rng_state,
     validate_known_dataset_metadata,
     validate_protocol_record,
     validate_split_record,
 )
+
+
+def test_seed_configuration_derives_isolated_paths_and_restores_default():
+    configure_seed(2194)
+    try:
+        from scripts import run_dinov1_frozen_teacher_screen as runner
+
+        assert runner.SEED == 2194
+        assert runner.SPLIT.name == "cifar100_60_40_semantic_hard.json"
+        assert "seed2194" in str(runner.SPLIT)
+        assert "s2194" in runner.REPORT.name
+        assert "s2194" in runner.CONTROL_DIR.name
+        assert "s2194" in runner.CANDIDATE_DIR.name
+    finally:
+        configure_seed(DEFAULT_SEED)
 
 
 def test_rng_checkpoint_restores_python_numpy_torch_and_loader_streams():
@@ -33,6 +51,65 @@ def test_rng_checkpoint_restores_python_numpy_torch_and_loader_streams():
     assert torch.equal(actual[2], expected[2])
     assert torch.equal(actual[3], expected[3])
     restore_rng_state(original_state, original_generator)
+
+
+def test_synthetic_epoch_boundary_resume_replays_optimizer_scheduler_and_order(tmp_path):
+    def make_components():
+        model = torch.nn.Linear(5, 3)
+        optimizer = torch.optim.SGD(model.parameters(), lr=0.05, momentum=0.9)
+        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=4)
+        generator = torch.Generator().manual_seed(8080)
+        return model, optimizer, scheduler, generator
+
+    def train_epochs(model, optimizer, scheduler, generator, start, stop, losses):
+        inputs = torch.arange(40, dtype=torch.float32).reshape(8, 5) / 40
+        labels = torch.tensor([0, 1, 2, 0, 1, 2, 0, 1])
+        for _epoch in range(start, stop):
+            order = torch.randperm(len(inputs), generator=generator)
+            for indices in order.split(4):
+                noisy = inputs[indices] + 0.001 * torch.randn_like(inputs[indices])
+                loss = F.cross_entropy(model(noisy), labels[indices])
+                optimizer.zero_grad(set_to_none=True)
+                loss.backward()
+                optimizer.step()
+                losses.append(float(loss.detach()))
+            scheduler.step()
+
+    def execute(interrupt_and_resume):
+        random.seed(77)
+        np.random.seed(77)
+        torch.manual_seed(77)
+        model, optimizer, scheduler, generator = make_components()
+        losses = []
+        stop = 2 if interrupt_and_resume else 4
+        train_epochs(model, optimizer, scheduler, generator, 0, stop, losses)
+        if interrupt_and_resume:
+            state_path = tmp_path / "synthetic_resume.pt"
+            torch.save({
+                "model": model.state_dict(),
+                "optimizer": optimizer.state_dict(),
+                "scheduler": scheduler.state_dict(),
+                "losses": losses,
+                "rng": capture_rng_state(generator),
+            }, state_path)
+            model, optimizer, scheduler, generator = make_components()
+            state = torch.load(state_path, map_location="cpu", weights_only=False)
+            model.load_state_dict(state["model"])
+            optimizer.load_state_dict(state["optimizer"])
+            scheduler.load_state_dict(state["scheduler"])
+            losses = state["losses"]
+            restore_rng_state(state["rng"], generator)
+            train_epochs(model, optimizer, scheduler, generator, 2, 4, losses)
+        return model.state_dict(), optimizer.state_dict(), scheduler.state_dict(), losses
+
+    uninterrupted = execute(False)
+    resumed = execute(True)
+    assert uninterrupted[3] == resumed[3]
+    assert all(torch.equal(uninterrupted[0][key], resumed[0][key]) for key in uninterrupted[0])
+    assert uninterrupted[2] == resumed[2]
+    for parameter_id, state in uninterrupted[1]["state"].items():
+        resumed_state = resumed[1]["state"][parameter_id]
+        assert torch.equal(state["momentum_buffer"], resumed_state["momentum_buffer"])
 
 
 def _metrics(*, accuracy=0.70, nll=1.0, within=0.20, scatter=0.40, purity=0.60, hit=0.90):

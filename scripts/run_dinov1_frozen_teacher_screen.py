@@ -33,13 +33,14 @@ from scripts.audit_known_class_neighborhood_quality import (  # noqa: E402
 from scripts.audit_srd_scale_geometry import summarize as summarize_geometry  # noqa: E402
 from scripts.audit_teacher_uncertainty_alignment import load_teacher  # noqa: E402
 
-SEED = 2193
-TAG = "team_a_dinov1_frozen_teacher_screen_20261204_s2193"
+DEFAULT_SEED = 2193
+SEED = DEFAULT_SEED
+TAG = ""
 SPLIT = ROOT / "splits/semantic_hard/seed2193/cifar100_60_40_semantic_hard.json"
-PROTOCOL = ROOT / "analysis" / f"{TAG}_protocol.json"
-REPORT = ROOT / "analysis" / f"{TAG}.json"
-CONTROL_DIR = ROOT / "runs" / f"{TAG}_resnet34"
-CANDIDATE_DIR = ROOT / "runs" / f"{TAG}_dinov1"
+PROTOCOL = ROOT / "analysis" / "team_a_dinov1_frozen_teacher_screen_20261204_s2193_protocol.json"
+REPORT = ROOT / "analysis" / "team_a_dinov1_frozen_teacher_screen_20261204_s2193.json"
+CONTROL_DIR = ROOT / "runs" / "team_a_dinov1_frozen_teacher_screen_20261204_s2193_resnet34"
+CANDIDATE_DIR = ROOT / "runs" / "team_a_dinov1_frozen_teacher_screen_20261204_s2193_dinov1"
 DINO_SOURCE = Path(torch.hub.get_dir()) / "dino_pinned_7c446df5b9f45747937fb0d72314eb9f7b66930a"
 DINO_WEIGHTS = Path(torch.hub.get_dir()) / "checkpoints/dino_deitsmall16_pretrain.pth"
 DINO_WEIGHT_SHA256 = "1566d50496f27f52f07fea6094fa29b2fdd6fae89da65bdd3ebc3b24ef6b7eb7"
@@ -51,6 +52,20 @@ DINO_SOURCE_HASHES = {
 }
 RESNET34_WEIGHTS = ROOT / ".torch_cache/hub/checkpoints/resnet34-b627a593.pth"
 RESNET34_WEIGHT_SHA256 = "B627A593BCBE140C234610266FE4F8AE95EA42FC881D091C9B6052E6B1D0590F"
+
+
+def configure_seed(seed: int) -> None:
+    """Point this fixed-protocol runner at a fresh, independently registered seed."""
+    if seed < 0:
+        raise ValueError("seed must be a nonnegative integer")
+    global SEED, TAG, SPLIT, PROTOCOL, REPORT, CONTROL_DIR, CANDIDATE_DIR
+    SEED = int(seed)
+    TAG = f"team_a_dinov1_frozen_teacher_screen_20261204_s{SEED}"
+    SPLIT = ROOT / "splits" / "semantic_hard" / f"seed{SEED}" / "cifar100_60_40_semantic_hard.json"
+    PROTOCOL = ROOT / "analysis" / f"{TAG}_protocol.json"
+    REPORT = ROOT / "analysis" / f"{TAG}.json"
+    CONTROL_DIR = ROOT / "runs" / f"{TAG}_resnet34"
+    CANDIDATE_DIR = ROOT / "runs" / f"{TAG}_dinov1"
 
 
 def sha256(path: Path) -> str:
@@ -635,11 +650,11 @@ def run(device_name: str) -> dict[str, Any]:
     ]
     if not control_checkpoint.is_file():
         CONTROL_DIR.parent.mkdir(parents=True, exist_ok=True)
-        print("[seed=2193] train registered ResNet-34 control", flush=True)
+        print(f"[seed={SEED}] train registered ResNet-34 control", flush=True)
         subprocess.run(control_command, cwd=ROOT, check=True)
     else:
-        print("[seed=2193] reuse completed registered ResNet-34 control", flush=True)
-    print("[seed=2193] train or resume frozen DINO-v1 linear head", flush=True)
+        print(f"[seed={SEED}] reuse completed registered ResNet-34 control", flush=True)
+    print(f"[seed={SEED}] train or resume frozen DINO-v1 linear head", flush=True)
     run_dino_candidate(
         ROOT / "data", known_classes, device,
         split_sha256=split_sha, resume=resume_dino,
@@ -662,7 +677,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("stage", choices=("register", "run"))
     parser.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
+    parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     args = parser.parse_args()
+    configure_seed(args.seed)
     if args.stage == "register":
         record = register_protocol(args.device)
         print(json.dumps({"status": record["status"], "protocol": str(PROTOCOL)}, indent=2))
