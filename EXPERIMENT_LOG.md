@@ -1,5 +1,22 @@
 # 基于不确定性知识蒸馏的新类发现方法
 
+## 2026-12-04：DINO-v1 冻结特征教师筛查运行器审计与预检
+
+接续已提交的 seed `2193` known-only 候选筛查协议，先审查并修复运行器的
+启动前保护：运行阶段现在必须校验登记内容、当前模型权重/源码 provenance
+以及完整 60/40 类划分，避免只因登记 JSON 存在就误启动；正式登记阶段会在
+目标设备重新加载固定 DINO-v1 ViT-S/16 权重并对合成 224×224 输入检查
+384 维有限特征。补充了六项晋级门的边界与逐门否决测试，以及 split/登记
+校验测试，专项测试 `9 passed`，脚本编译及 `git diff --check` 通过。
+
+GPU smoke test 在 CUDA 上成功（batch 2，输出 `[2,384]`，全有限）；DINO
+与 ResNet 权重、固定源码文件 SHA-256 均匹配。协议登记 JSON 已写至忽略的
+`analysis/team_a_dinov1_frozen_teacher_screen_20261204_s2193_protocol.json`，
+标记 known train/validation 为 `27000/3000`，unknown/test 构造及用于选择均为
+false。检查确认 seed `2193` split、两臂运行目录和机器报告均不存在；截至
+本记录，尚未生成 split、读取 CIFAR 图像标签或启动训练。本阶段只更新运行器
+保护和测试，不改变预注册比较臂、阈值或已知/未知数据边界。
+
 ## 2026-12-03：ResNet-50 已知类教师候选筛查预注册
 
 现有 ResNet-34 教师在已知类近邻质量和标准 KD 学生迁移上均未显示可靠优势；EMA 教师的质量提升也未在 seed 2189 转化为学生准确率收益。为检验一个与旧路线不同、可证伪的教师假设，预注册在 CIFAR-100 semantic-hard 新 split seed `2192` 上比较匹配的 ImageNet-1K 预训练 ResNet-34 与 ResNet-50 教师。两臂固定 15 epochs、27,000/3,000 known train/validation、CIFAR transform、AdamW、`alpha_unc=0.1`，关闭 EMA，仅改变 backbone；unknown/test 不构造、不评估。
