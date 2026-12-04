@@ -86,6 +86,37 @@ hyperparameter variant, other backbone/weight sweep, or unknown/test
 evaluation. Passing only permits a separately registered student-transfer
 study on another fresh split; it does not demonstrate KD or discovery benefit.
 
+## Run status at pause (2026-12-04)
+
+The registered ResNet-34 control completed all 15 epochs and saved its selected
+known-validation checkpoint (`best_epoch=7`, accuracy `0.6083`). The DINO
+linear-head run was intentionally stopped after epoch 83 at the user's request;
+its required 100-epoch schedule and the paired frozen audit are therefore
+incomplete. Among the 83 completed validation epochs, the current best-accuracy
+checkpoint is epoch 36 (`accuracy=0.8180`, training-loop validation
+`NLL=5.5105`). This is an interim observation, not the registered final
+checkpoint and not a promotion decision.
+
+Partial local artifacts are retained under the ignored paths:
+
+- `runs/team_a_dinov1_frozen_teacher_screen_20261204_s2193_resnet34/` — full
+  ResNet control checkpoint, config, history, and split metadata.
+- `runs/team_a_dinov1_frozen_teacher_screen_20261204_s2193_dinov1/` — best
+  DINO linear-head checkpoint (selected at epoch 36) and completed-epoch
+  history through epoch 83.
+
+At pause, the DINO history SHA-256 is
+`079369C15573F383896499D14C6B5AEE6C2019BC6B7DFE7F4E9A665504BF6D65`, its
+retained best-head checkpoint SHA-256 is
+`E5994EEE2D9A24B56D9D1C8814EB9429445F870824DE271F94E50A9B7A2442A2`, and no
+machine audit report exists. No student, KD, unknown, test, or discovery
+dataset/loader was created. The current runner refuses to overwrite these
+output directories; because optimizer/scheduler state was not checkpointed,
+the 100-epoch run cannot be resumed exactly from the retained best-head file.
+Before any further fitting, decide whether to abandon this incomplete screen or
+register a distinct, controlled restart; do not treat the partial checkpoint as
+a completed candidate.
+
 ## Source record
 
 - DINO paper: <https://arxiv.org/abs/2104.14294>
