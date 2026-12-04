@@ -72,3 +72,19 @@ The first generated file had an invalid literal `\\n` suffix; byte-for-byte
 comparison against deterministic generator output showed the JSON payload was
 otherwise exact. Only that suffix was corrected before training; no class
 assignment changed.
+
+## Checkpointed pause (2026-12-05)
+
+The registered ResNet-34 control completed all 15 epochs; its best checkpoint
+is epoch 13 with known-validation accuracy `0.6123`. The DINO linear head was
+paused on user request after 55 complete epochs. The epoch-55 history and
+atomic resume state agree; the complete runtime/split/weight signature
+validates, and the best checkpoint agrees with the resume state: epoch 45,
+known-validation accuracy `0.8113333`. An in-progress later epoch was
+interrupted and is intentionally discarded. The saved optimizer, scheduler,
+RNG/DataLoader state, latest head, best head, and 55-epoch history remain in
+the ignored `runs/` directory and are resumable with the same command and
+runtime. This is an incomplete screen: no frozen geometry/neighbor audit or
+six-gate decision has been run, and the epoch-45 validation accuracy is not a
+promotion result. No unknown/test data, student, KD, or discovery phase was
+instantiated or run.
