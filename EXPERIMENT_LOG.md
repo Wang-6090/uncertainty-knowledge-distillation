@@ -10188,3 +10188,9 @@ seed `2193` 的 ResNet-34 control 已完成；DINO frozen linear head 在用户�
 ### 2026-12-04：DINO 屏查 epoch-boundary 恢复保护
 
 针对上次长跑中断暴露的工程缺口，runner 现于每个完整 epoch 后原子保存 head、SGD momentum、cosine scheduler、best checkpoint 状态、history、Python/NumPy/Torch CPU/CUDA RNG 与训练 DataLoader generator state。恢复时要求 seed、split SHA-256、known class 顺序、官方权重 hash、训练配方和运行设备/版本签名一致；已完成 control 可复用，部分 control 或缺少完整 epoch state 的 DINO 目录会安全拒绝覆盖。RNG 状态 round-trip 单元测试通过；专项测试 `11 passed`，脚本编译及 `git diff --check` 通过。尚未以真实中断 CIFAR 运行验证整条恢复路径。旧 seed `2193` 没有该状态文件，仍不可恢复；不得借此次 runner 改动在其上重启。后续 fresh-split restart 需另行预注册。实现见 `scripts/run_dinov1_frozen_teacher_screen.py` 和 `tests/test_dinov1_frozen_teacher_screen.py`。
+
+### 2026-12-04：恢复回放验证及 DINO 独立 fresh-split 登记
+
+在 CPU 小型 3 类线性分类夹具上，对比 uninterrupted 4 epochs 与 epoch 2 保存状态后重建模型/优化器等对象、恢复训练 2 epochs。固定数据及随机扰动下，两条路径的逐 batch loss、最终参数、SGD momentum buffer 与 cosine scheduler state 精确相同；runner 专项测试现为 `13 passed`。该测试验证 epoch-boundary 状态恢复机制，不是 CIFAR/DINO 性能实验，也不证明 GPU 环境逐位确定性。
+
+为避免复用 seed `2193` 验证行，对同一已固定 DINO-v1 frozen linear-head package 单独登记 seed `2194` semantic-hard 60/40 known-only screen；原始中断 run 的任何指标不纳入 seed-2194 决策或汇总。ResNet-34 control、DINO 100-epoch 线性头、六项 frozen known-only gate、unknown/test 排除与恢复签名约束均与原登记配方一致，不做调参或学生/KD/发现阶段。独立协议见 [`dinov1_frozen_teacher_screen_protocol_20261204_s2194.md`](docs/team_a_representation/dinov1_frozen_teacher_screen_protocol_20261204_s2194.md)。runner 在 seed `2194` 上的注册前 CUDA 合成输入 smoke test 通过并写入 gitignored `analysis/team_a_dinov1_frozen_teacher_screen_20261204_s2194_protocol.json`；截至本记录，split 尚未生成，训练未开始。
