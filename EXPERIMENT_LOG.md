@@ -10184,3 +10184,7 @@ Need Not Be Entangled in One Representation Space*（arXiv:2611.28092v1，2026-1
 ### 2026-12-04：DINO-v1 屏查中断状态交接
 
 seed `2193` 的 ResNet-34 control 已完成；DINO frozen linear head 在用户暂停时完成至 epoch 83/100。保留的 epoch-36 最佳头只是中间 checkpoint，不能作为完整筛查结果；训练器未保存 optimizer/scheduler 和完整 RNG/loader 状态，因此不能从它精确续训。为防止事后在同一 validation split 重启并重新选择 checkpoint，本轮不把该部分结果用于候选晋级，也不在 seed `2193` 上重复训练。checkpoint、history 与哈希均保留于 gitignored `runs/`，状态及限制写入 [`dinov1_frozen_teacher_screen_protocol_20261204.md`](docs/team_a_representation/dinov1_frozen_teacher_screen_protocol_20261204.md)，提交 `140e823` 已推送。继续 DINO 候选只能另行登记 fresh split 与独立 restart；先前 teacher/CE rank complementarity gate 已因 teacher top-5 在 `0/3` split 不及 CE 而失败，故不再从当前 teacher 派生新的 target-repair 变体。
+
+### 2026-12-04：DINO 屏查 epoch-boundary 恢复保护
+
+针对上次长跑中断暴露的工程缺口，runner 现于每个完整 epoch 后原子保存 head、SGD momentum、cosine scheduler、best checkpoint 状态、history、Python/NumPy/Torch CPU/CUDA RNG 与训练 DataLoader generator state。恢复时要求 seed、split SHA-256、known class 顺序、官方权重 hash、训练配方和运行设备/版本签名一致；已完成 control 可复用，部分 control 或缺少完整 epoch state 的 DINO 目录会安全拒绝覆盖。RNG 状态 round-trip 单元测试通过；专项测试 `11 passed`，脚本编译及 `git diff --check` 通过。尚未以真实中断 CIFAR 运行验证整条恢复路径。旧 seed `2193` 没有该状态文件，仍不可恢复；不得借此次 runner 改动在其上重启。后续 fresh-split restart 需另行预注册。实现见 `scripts/run_dinov1_frozen_teacher_screen.py` 和 `tests/test_dinov1_frozen_teacher_screen.py`。

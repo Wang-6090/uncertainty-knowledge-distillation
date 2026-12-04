@@ -264,6 +264,31 @@ def seed_everything(seed: int) -> None:
     torch.backends.cudnn.benchmark = False
 
 
+def capture_rng_state(loader_generator: torch.Generator) -> dict[str, Any]:
+    """Capture all RNG streams that can affect the next complete data epoch."""
+    state: dict[str, Any] = {
+        "python": random.getstate(),
+        "numpy": np.random.get_state(),
+        "torch_cpu": torch.get_rng_state(),
+        "loader_generator": loader_generator.get_state(),
+    }
+    if torch.cuda.is_available():
+        state["torch_cuda"] = torch.cuda.get_rng_state_all()
+    return state
+
+
+def restore_rng_state(state: dict[str, Any], loader_generator: torch.Generator) -> None:
+    """Restore RNG streams after all model/optimizer objects have been created."""
+    random.setstate(state["python"])
+    np.random.set_state(state["numpy"])
+    torch.set_rng_state(state["torch_cpu"])
+    loader_generator.set_state(state["loader_generator"])
+    if "torch_cuda" in state:
+        if not torch.cuda.is_available():
+            raise RuntimeError("resume state contains CUDA RNG but CUDA is unavailable")
+        torch.cuda.set_rng_state_all(state["torch_cuda"])
+
+
 def make_dataset(root: Path, known_classes: list[int], transform):
     return OpenSetCIFAR100(
         str(root), known_classes, train=True, transform=transform,
@@ -334,7 +359,14 @@ def evaluate(model: nn.Module, loader: DataLoader, device: torch.device) -> dict
     return {"accuracy": correct / count, "nll": loss_sum / count}
 
 
-def run_dino_candidate(root: Path, known_classes: list[int], device: torch.device) -> Path:
+def run_dino_candidate(
+    root: Path,
+    known_classes: list[int],
+    device: torch.device,
+    *,
+    split_sha256: str,
+    resume: bool = False,
+) -> Path:
     seed_everything(SEED)
     train_loader, val_loader, _, _ = make_loaders(root, known_classes, SEED, "dino")
     backbone = torch.hub.load(str(DINO_SOURCE), "dino_vits16", source="local", pretrained=True)
@@ -345,10 +377,46 @@ def run_dino_candidate(root: Path, known_classes: list[int], device: torch.devic
     model = DinoLinearClassifier(backbone, head)
     optimizer = torch.optim.SGD(head.parameters(), lr=0.025, momentum=0.9, weight_decay=0.0)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=100, eta_min=0.0)
-    CANDIDATE_DIR.mkdir(parents=True, exist_ok=False)
-    best_acc, best_epoch = -1.0, 0
-    history = []
-    for epoch in range(1, 101):
+    signature = {
+        "seed": SEED,
+        "split_sha256": split_sha256,
+        "known_classes": known_classes,
+        "dino_weight_sha256": DINO_WEIGHT_SHA256,
+        "epochs": 100,
+        "optimizer": "SGD(lr=0.025,momentum=0.9,weight_decay=0)",
+        "schedule": "CosineAnnealingLR(T_max=100,eta_min=0)",
+        "batch_size": 64,
+        "device": str(device),
+        "device_name": torch.cuda.get_device_name(device) if device.type == "cuda" else "cpu",
+        "torch_version": str(torch.__version__),
+        "cuda_version": torch.version.cuda,
+        "resume_format": 1,
+    }
+    latest_path = CANDIDATE_DIR / "latest_training_state.pt"
+    if resume:
+        if not CANDIDATE_DIR.is_dir() or not latest_path.is_file():
+            raise FileNotFoundError("resume requested but a complete-epoch DINO state is missing")
+        state = torch.load(latest_path, map_location="cpu", weights_only=False)
+        if state.get("signature") != signature:
+            raise ValueError("DINO resume state does not match this split and training protocol")
+        head.load_state_dict(state["latest_head"], strict=True)
+        optimizer.load_state_dict(state["optimizer"])
+        scheduler.load_state_dict(state["scheduler"])
+        history = list(state["history"])
+        best_acc = float(state["best_acc"])
+        best_epoch = int(state["best_epoch"])
+        best_head = state["best_head"]
+        start_epoch = int(state["completed_epoch"]) + 1
+        if start_epoch > 101 or len(history) != start_epoch - 1:
+            raise ValueError("DINO resume state has an invalid completed epoch/history length")
+        if start_epoch <= 100:
+            restore_rng_state(state["rng_state"], train_loader.generator)
+    else:
+        CANDIDATE_DIR.mkdir(parents=True, exist_ok=False)
+        history = []
+        best_acc, best_epoch, start_epoch = -1.0, 0, 1
+        best_head = None
+    for epoch in range(start_epoch, 101):
         model.train()
         backbone.eval()
         count, loss_sum = 0, 0.0
@@ -377,9 +445,10 @@ def run_dino_candidate(root: Path, known_classes: list[int], device: torch.devic
               f"val_acc={row['accuracy']:.4f} val_nll={row['nll']:.4f}", flush=True)
         if metrics["accuracy"] > best_acc:
             best_acc, best_epoch = metrics["accuracy"], epoch
+            best_head = {key: value.detach().cpu().clone() for key, value in head.state_dict().items()}
             temp = CANDIDATE_DIR / "linear_head.pt.tmp"
             torch.save({
-                "head": head.state_dict(), "known_classes": known_classes,
+                "head": best_head, "known_classes": known_classes,
                 "seed": SEED, "best_epoch": best_epoch,
                 "best_val_known_acc": best_acc, "history": history,
                 "dino_weight_sha256": DINO_WEIGHT_SHA256,
@@ -388,6 +457,21 @@ def run_dino_candidate(root: Path, known_classes: list[int], device: torch.devic
         (CANDIDATE_DIR / "history.json").write_text(
             json.dumps(history, indent=2) + "\n", encoding="utf-8"
         )
+        state = {
+            "signature": signature,
+            "completed_epoch": epoch,
+            "latest_head": head.state_dict(),
+            "optimizer": optimizer.state_dict(),
+            "scheduler": scheduler.state_dict(),
+            "best_acc": best_acc,
+            "best_epoch": best_epoch,
+            "best_head": best_head,
+            "history": history,
+            "rng_state": capture_rng_state(train_loader.generator),
+        }
+        temp_state = latest_path.with_suffix(".pt.tmp")
+        torch.save(state, temp_state)
+        temp_state.replace(latest_path)
     if best_epoch == 0:
         raise RuntimeError("DINO head did not produce a validation checkpoint")
     return CANDIDATE_DIR / "linear_head.pt"
@@ -513,7 +597,7 @@ def audit(device: torch.device, known_classes: list[int], train_indices: list[in
 def run(device_name: str) -> dict[str, Any]:
     if not PROTOCOL.is_file():
         raise FileNotFoundError("protocol registration JSON must exist before split generation")
-    require_absent(REPORT, CONTROL_DIR, CANDIDATE_DIR)
+    require_absent(REPORT)
     provenance = check_provenance()
     protocol_record = json.loads(PROTOCOL.read_text(encoding="utf-8"))
     validate_protocol_record(protocol_record, provenance)
@@ -528,6 +612,16 @@ def run(device_name: str) -> dict[str, Any]:
     if device.type == "cuda" and torch.cuda.mem_get_info()[0] < 2 * 1024**3:
         raise RuntimeError("less than 2 GiB free CUDA memory before training")
 
+    control_checkpoint = CONTROL_DIR / "teacher.pt"
+    control_config_path = CONTROL_DIR / "train_teacher_config.json"
+    if CONTROL_DIR.exists() and not (control_checkpoint.is_file() and control_config_path.is_file()):
+        raise FileExistsError("partial ResNet control directory exists; refusing to overwrite it")
+    resume_dino = CANDIDATE_DIR.exists()
+    if resume_dino and not (CANDIDATE_DIR / "latest_training_state.pt").is_file():
+        raise FileExistsError(
+            "DINO output exists without a complete-epoch resume state; refusing to restart or overwrite it"
+        )
+
     control_command = [
         sys.executable, str(ROOT / "train.py"), "train_teacher",
         "--dataset", "cifar100", "--data-root", "data", "--split-path", str(SPLIT),
@@ -539,11 +633,17 @@ def run(device_name: str) -> dict[str, Any]:
         "--known-only-teacher-data", "--work-dir", str(CONTROL_DIR),
         "--teacher-ckpt", str(CONTROL_DIR / "teacher.pt"), "--device", device_name,
     ]
-    CONTROL_DIR.parent.mkdir(parents=True, exist_ok=True)
-    print("[seed=2193] train registered ResNet-34 control", flush=True)
-    subprocess.run(control_command, cwd=ROOT, check=True)
-    print("[seed=2193] train frozen DINO-v1 linear head", flush=True)
-    run_dino_candidate(ROOT / "data", known_classes, device)
+    if not control_checkpoint.is_file():
+        CONTROL_DIR.parent.mkdir(parents=True, exist_ok=True)
+        print("[seed=2193] train registered ResNet-34 control", flush=True)
+        subprocess.run(control_command, cwd=ROOT, check=True)
+    else:
+        print("[seed=2193] reuse completed registered ResNet-34 control", flush=True)
+    print("[seed=2193] train or resume frozen DINO-v1 linear head", flush=True)
+    run_dino_candidate(
+        ROOT / "data", known_classes, device,
+        split_sha256=split_sha, resume=resume_dino,
+    )
     _, _, train_indices, val_indices = make_loaders(ROOT / "data", known_classes, SEED, "resnet")
     report = audit(device, known_classes, train_indices, val_indices)
     report["split_path"] = str(SPLIT)

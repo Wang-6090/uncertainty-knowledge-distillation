@@ -1,13 +1,38 @@
 import pytest
+import random
+
+import numpy as np
+import torch
 
 from scripts.run_dinov1_frozen_teacher_screen import (
     SEED,
     SPLIT,
     candidate_gates,
+    capture_rng_state,
+    restore_rng_state,
     validate_known_dataset_metadata,
     validate_protocol_record,
     validate_split_record,
 )
+
+
+def test_rng_checkpoint_restores_python_numpy_torch_and_loader_streams():
+    original_generator = torch.Generator()
+    original_state = capture_rng_state(original_generator)
+    random.seed(1234)
+    np.random.seed(1234)
+    torch.manual_seed(1234)
+    loader_generator = torch.Generator().manual_seed(9876)
+    state = capture_rng_state(loader_generator)
+
+    expected = (random.random(), float(np.random.random()), torch.rand(3), torch.rand(3, generator=loader_generator))
+    restore_rng_state(state, loader_generator)
+    actual = (random.random(), float(np.random.random()), torch.rand(3), torch.rand(3, generator=loader_generator))
+
+    assert actual[:2] == expected[:2]
+    assert torch.equal(actual[2], expected[2])
+    assert torch.equal(actual[3], expected[3])
+    restore_rng_state(original_state, original_generator)
 
 
 def _metrics(*, accuracy=0.70, nll=1.0, within=0.20, scatter=0.40, purity=0.60, hit=0.90):

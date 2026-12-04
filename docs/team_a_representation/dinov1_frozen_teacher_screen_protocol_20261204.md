@@ -110,12 +110,29 @@ At pause, the DINO history SHA-256 is
 retained best-head checkpoint SHA-256 is
 `E5994EEE2D9A24B56D9D1C8814EB9429445F870824DE271F94E50A9B7A2442A2`, and no
 machine audit report exists. No student, KD, unknown, test, or discovery
-dataset/loader was created. The current runner refuses to overwrite these
-output directories; because optimizer/scheduler state was not checkpointed,
-the 100-epoch run cannot be resumed exactly from the retained best-head file.
-Before any further fitting, decide whether to abandon this incomplete screen or
-register a distinct, controlled restart; do not treat the partial checkpoint as
-a completed candidate.
+dataset/loader was created. Because optimizer/scheduler state was not
+checkpointed, the 100-epoch run cannot be resumed exactly from the retained
+best-head file. The updated runner will reject this existing DINO directory
+because it has no complete-epoch resume state; do not restart on this split or
+treat its partial checkpoint as a completed candidate.
+
+## Recovery safeguard added after the interruption
+
+The runner now atomically writes `latest_training_state.pt` after every
+completed DINO epoch. It includes the latest head, SGD momentum state, cosine
+scheduler state, best head/epoch, completed history, Python/NumPy/Torch CPU and
+CUDA RNG states, and the training DataLoader generator state. A subsequent
+`run` reuses a complete ResNet control and resumes DINO only when that state
+file is present and its seed, split hash, class order, weight hash, and fixed
+training configuration match. Partial control directories and DINO directories
+without a complete-epoch state are rejected rather than overwritten. The
+recovery path has unit coverage for RNG-stream round-trip, but has not yet been
+exercised by an interrupted CIFAR run.
+
+This safeguard does not retroactively recover the original seed-2193 run: it
+has no `latest_training_state.pt`, so that run remains incomplete and must not
+be resumed from the retained epoch-36 best-head weights. Any new screen or
+restart still needs its own fresh split and pre-run registration.
 
 ## Source record
 
