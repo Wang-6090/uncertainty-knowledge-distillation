@@ -166,7 +166,7 @@ def test_split_validator_requires_exact_seeded_partition():
 
     malformed = _valid_split()
     malformed["novel_classes"][-1] = malformed["known_classes"][0]
-    with pytest.raises(ValueError, match="seed 2193"):
+    with pytest.raises(ValueError, match=f"seed {SEED}"):
         validate_split_record(malformed)
 
 

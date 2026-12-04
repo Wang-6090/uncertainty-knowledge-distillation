@@ -117,7 +117,7 @@ def validate_split_record(split: dict[str, Any]) -> tuple[list[int], list[int]]:
             or len(novel_classes) != 40 or len(set(novel_classes)) != 40
             or set(known_classes) & set(novel_classes)
             or set(known_classes) | set(novel_classes) != all_classes):
-        raise ValueError("split is not the registered semantic-hard CIFAR-100 60/40 seed 2193")
+        raise ValueError(f"split is not the registered semantic-hard CIFAR-100 60/40 seed {SEED}")
     return known_classes, novel_classes
 
 

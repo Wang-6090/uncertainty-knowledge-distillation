@@ -62,3 +62,13 @@ history belong in ignored `runs/`. Record split, weight, checkpoint, source,
 and protocol hashes in the final report. The dataset boundary and held-out
 unknown/test exclusion must be verified before training and again in the
 frozen audit.
+
+The split was generated from the pinned local CIFAR-100 taxonomy after this
+protocol was registered. Its known/novel class sets exactly match deterministic
+seed-2194 `semantic_hard` generation (3 known / 2 novel per coarse superclass),
+and the runner's full partition validator passed. Split SHA-256:
+`3AE4C63C6A44FEB252E6D847E17A6BBD6F86CE23B66337762F21D8A910756A8F`.
+The first generated file had an invalid literal `\\n` suffix; byte-for-byte
+comparison against deterministic generator output showed the JSON payload was
+otherwise exact. Only that suffix was corrected before training; no class
+assignment changed.
