@@ -17,6 +17,17 @@ false。检查确认 seed `2193` split、两臂运行目录和机器报告均不
 本记录，尚未生成 split、读取 CIFAR 图像标签或启动训练。本阶段只更新运行器
 保护和测试，不改变预注册比较臂、阈值或已知/未知数据边界。
 
+同日后续阶段：按已提交协议生成唯一的 semantic-hard seed `2193` 类别 split，
+JSON SHA-256 为
+`5B12A8CBF7ECD9D46AAF965B53CDD3F41775B0CADD80A5DADFDFE1D1E0E6F71A`；验证为
+60 known / 40 novel，互斥且覆盖 CIFAR-100 全部类别。正式训练前又从本地
+CIFAR-100 train 元数据核对：每个 known 类恰有 500 张图像、过滤结果与 split
+known 类完全一致、known-to-contiguous-label 映射与 split 顺序一致；known-only
+数据视图 30,000 行，训练/验证索引 27,000/3,000，无交集且完整覆盖。控制教师
+`known_split_mode` 默认值已核实为 `random`，与候选使用同一
+`split_known_indices` 配方。训练尚未启动；首次 split 生成命令转义曾留下字面
+`\\n` 并被 JSON 解析器拒绝，修正尾行后已重新解析并完成以上校验。
+
 ## 2026-12-03：ResNet-50 已知类教师候选筛查预注册
 
 现有 ResNet-34 教师在已知类近邻质量和标准 KD 学生迁移上均未显示可靠优势；EMA 教师的质量提升也未在 seed 2189 转化为学生准确率收益。为检验一个与旧路线不同、可证伪的教师假设，预注册在 CIFAR-100 semantic-hard 新 split seed `2192` 上比较匹配的 ImageNet-1K 预训练 ResNet-34 与 ResNet-50 教师。两臂固定 15 epochs、27,000/3,000 known train/validation、CIFAR transform、AdamW、`alpha_unc=0.1`，关闭 EMA，仅改变 backbone；unknown/test 不构造、不评估。

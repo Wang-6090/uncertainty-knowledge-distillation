@@ -4,6 +4,7 @@ from scripts.run_dinov1_frozen_teacher_screen import (
     SEED,
     SPLIT,
     candidate_gates,
+    validate_known_dataset_metadata,
     validate_protocol_record,
     validate_split_record,
 )
@@ -65,6 +66,19 @@ def test_split_validator_requires_exact_seeded_partition():
     malformed["novel_classes"][-1] = malformed["known_classes"][0]
     with pytest.raises(ValueError, match="seed 2193"):
         validate_split_record(malformed)
+
+
+def test_known_only_label_mapping_and_500_per_class_are_checked():
+    targets = [label for label in range(100) for _ in range(500)]
+    known = list(range(60))
+    allowed = [index for index, label in enumerate(targets) if label in set(known)]
+    mapping = {label: index for index, label in enumerate(known)}
+    validate_known_dataset_metadata(targets, allowed, known, mapping)
+
+    with pytest.raises(ValueError, match="mapping"):
+        validate_known_dataset_metadata(targets, allowed, known, {**mapping, 0: 59})
+    with pytest.raises(ValueError, match="known-only"):
+        validate_known_dataset_metadata(targets, allowed + [30000], known, mapping)
 
 
 def test_protocol_validator_requires_current_candidate_provenance():

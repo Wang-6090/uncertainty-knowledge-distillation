@@ -126,6 +126,32 @@ def validate_protocol_record(record: dict[str, Any], provenance: dict[str, Any])
         raise ValueError("protocol registration candidate, control, or promotion gate is incomplete")
 
 
+def validate_known_dataset_metadata(
+    raw_targets: list[int],
+    allowed_indices: list[int],
+    known_classes: list[int],
+    known_to_idx: dict[int, int],
+) -> None:
+    """Check CIFAR train labels, class mapping, and known-only view without loading images."""
+    if len(raw_targets) != 50000 or len(known_classes) != 60 or len(set(known_classes)) != 60:
+        raise ValueError("expected 50,000 CIFAR train labels and 60 unique known classes")
+    known_set = set(known_classes)
+    expected_indices = [i for i, label in enumerate(raw_targets) if int(label) in known_set]
+    if len(expected_indices) != 30000 or allowed_indices != expected_indices:
+        raise ValueError("known-only dataset view does not exactly match the split's known classes")
+    counts = {label: 0 for label in known_classes}
+    mapped = {label: index for index, label in enumerate(known_classes)}
+    if known_to_idx != mapped:
+        raise ValueError("dataset known-label mapping differs from the split's class order")
+    for raw_index in allowed_indices:
+        raw_label = int(raw_targets[raw_index])
+        if raw_label not in mapped:
+            raise ValueError("unknown class entered the known-only dataset view")
+        counts[raw_label] += 1
+    if set(counts.values()) != {500}:
+        raise ValueError("known CIFAR classes do not each have the expected 500 train images")
+
+
 def smoke_test_dino(device: torch.device) -> dict[str, Any]:
     """Load the pinned official checkpoint and check finite CLS features."""
     model = torch.hub.load(str(DINO_SOURCE), "dino_vits16", source="local", pretrained=True)
@@ -253,11 +279,20 @@ def make_loaders(root: Path, known_classes: list[int], seed: int, package: str):
         eval_transform = build_transforms(64, train=False, profile="cifar")
     train_full = make_dataset(root, known_classes, train_transform)
     val_full = make_dataset(root, known_classes, eval_transform)
+    validate_known_dataset_metadata(
+        train_full.base.targets, train_full.allowed_indices, known_classes, train_full.known_to_idx
+    )
+    validate_known_dataset_metadata(
+        val_full.base.targets, val_full.allowed_indices, known_classes, val_full.known_to_idx
+    )
+    if train_full.base.targets != val_full.base.targets:
+        raise ValueError("train and validation views do not share the same CIFAR train partition")
     train_indices, val_indices = split_known_indices(len(train_full), 0.1, seed)
     if (len(train_full), len(train_indices), len(val_indices)) != (30000, 27000, 3000):
         raise ValueError("known-only data count mismatch")
-    if set(train_indices) & set(val_indices):
-        raise ValueError("known train/validation indices overlap")
+    if (set(train_indices) & set(val_indices)
+            or set(train_indices) | set(val_indices) != set(range(len(train_full)))):
+        raise ValueError("known train/validation indices overlap or fail to cover known rows")
     generator = torch.Generator(device="cpu").manual_seed(seed + 454545)
     common = {"num_workers": 4, "pin_memory": torch.cuda.is_available()}
     train_loader = DataLoader(
@@ -350,9 +385,9 @@ def run_dino_candidate(root: Path, known_classes: list[int], device: torch.devic
                 "dino_weight_sha256": DINO_WEIGHT_SHA256,
             }, temp)
             temp.replace(CANDIDATE_DIR / "linear_head.pt")
-            (CANDIDATE_DIR / "history.json").write_text(
-                json.dumps(history, indent=2) + "\n", encoding="utf-8"
-            )
+        (CANDIDATE_DIR / "history.json").write_text(
+            json.dumps(history, indent=2) + "\n", encoding="utf-8"
+        )
     if best_epoch == 0:
         raise RuntimeError("DINO head did not produce a validation checkpoint")
     return CANDIDATE_DIR / "linear_head.pt"
