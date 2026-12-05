@@ -1,5 +1,19 @@
 # 基于不确定性知识蒸馏的新类发现方法
 
+## 2026-12-05：iBOT 候选教师资格审计
+
+已找到并本地校验官方 iBOT ViT-S/16 ImageNet-1K checkpoint（86,710,517 bytes；SHA-256
+`58BA95F2B14298C76C3DF0A24B77189714AA8076501BFF325107F28A9697A4B8`）。固定版
+DINO ViT-S/16 架构可严格加载匹配张量；224×224 合成前向与线性头反向均为有限值。
+这只验证 checkpoint 可用，不代表它是合格教师。iBOT masked-patch-token self-distillation
+与已筛查 DINO-v1 的 global image-level self-distillation 机制不同，但当前可运行筛查仍是
+同一 ViT-S/16 冻结线性头 package。DINO seed 2194 的已登记协议明确停止后续 backbone/weight
+sweep，且该候选筛查的 NLL、类内距离和 between/total scatter 三门失败。为避免用换权重
+追逐失败结果，本轮不生成 seed 2195、不实现 iBOT runner、不训练；保留 checkpoint 为本地
+候选资产。资格审计、来源/污染证据边界与决策见
+[`ibot_candidate_eligibility_audit_20261205.md`](docs/team_a_representation/ibot_candidate_eligibility_audit_20261205.md)。
+未构造 CIFAR 数据或访问 unknown/test；checkpoint 单独许可尚未确认，不做分发。
+
 ## 2026-12-04：DINO-v1 冻结特征教师筛查运行器审计与预检
 
 接续已提交的 seed `2193` known-only 候选筛查协议，先审查并修复运行器的
