@@ -29,6 +29,23 @@ identity/refresh 与恢复状态单测。完整审查见
 [`rdd_representational_difference_candidate_screen_20261205.md`](docs/team_a_representation/rdd_representational_difference_candidate_screen_20261205.md)。
 未访问 unknown/test 数据或标签。
 
+## 2026-12-05：HACD 跨样本 logits 关系蒸馏候选筛查
+
+审阅 Wang 与 Zhou 的 HACD（arXiv:2611.10672v1）。它先中心化并温度软化 teacher/student
+logits，再将其映射成单位概率方向，用 moderate-view teacher targets 对 student 的中/强增强
+视图做 batch 内双向对比匹配；不是逐样本 KL，也不是已有特征距离关系 KD。论文在 CIFAR-100
+异构架构（如 Swin/ViT→ResNet）上报告优势，先将 32×32 图像上采样到 224；教师在目标数据集
+上预训练后冻结，且有设置不使用学生 GT CE。官方代码称发表后开源，当前未发现源码链接。
+
+机制上与本地实现不同，但论文主要证据来自异构迁移，而 Team A 是同家族 ResNet teacher→student；
+更关键的是，HACD 将每个 teacher target 同时用于一个样本正例和其它 batch 样本负例，目标可靠性
+不足会扩散为整批关系噪声。当前 teacher 的 known same-label 邻域落后 CE，且 clean-view 相对增强
+view 的可靠性未在两 split 通过，故不满足前置条件；224px 与较长训练配方也会引入多因素差异。
+因此保留为候选，不实现、不训练、不建 split。未来仅当新教师通过概率/可靠性门且问题明确为
+跨视图 logits 关系迁移时再重审。详见
+[`hacd_heterogeneous_logit_candidate_screen_20261205.md`](docs/team_a_representation/hacd_heterogeneous_logit_candidate_screen_20261205.md)。
+本轮未访问 unknown/test 数据或标签。
+
 ## 2026-12-05：iBOT 候选教师资格审计
 
 已找到并本地校验官方 iBOT ViT-S/16 ImageNet-1K checkpoint（86,710,517 bytes；SHA-256
