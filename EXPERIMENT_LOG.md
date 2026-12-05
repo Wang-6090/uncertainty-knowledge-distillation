@@ -26,6 +26,22 @@ same-label purity@5/hit@5。该审计不训练、不重新选 checkpoint、不�
 
 只读审计已完成：五个冻结模型均使用相同 27,000 known-train 检索库和 3,000 known-validation 查询。EMA teacher 相对 online teacher 的 known-validation accuracy `+2.47 pp`、NLL `−0.0925`、macro purity@5 `+1.61 pp`、hit@5 `+0.90 pp`；normalized within-class cosine distance `−0.0036`，between/total scatter `+0.0021`。但 EMA-KD 相对 online-KD accuracy `−0.03 pp`、NLL `−0.0084`、purity@5 `+0.18 pp`、hit@5 持平；相对 CE-only accuracy 仍低 `1.70 pp`、NLL 高 `0.0730`。因此仅能描述为 EMA teacher 的已知类邻域略好，但该结构没有显示为 EMA-KD 学生的明确收益；不能据此推断因果或新类发现表现，维持停止 EMA→student 迁移的决定。全程只读 frozen checkpoint，未构造/迭代 unknown/test；机器 JSON 为 gitignored `analysis/team_a_ema_student_neighborhood_attribution_20261205_s2189.json`。在线 teacher checkpoint 未保存 best-epoch 字段，epoch 13 由同一 config 与 history 核实；EMA checkpoint 保存 `ema_best_epoch=15`。脚本 `scripts/audit_ema_student_neighborhood_attribution.py` 编译通过，报告结构/known-only 隔离断言通过，专项测试 `2 passed`（需 `python -m pytest` 调用）；`git diff --check` 通过。
 
+## 2026-12-05：EMA teacher known-only logit-rank 互补性探索审计
+
+接续 EMA 教师邻域归因结果，对 seed 2189 的 frozen online/EMA teacher 与 CE-only student
+做一项预先登记的只读探索审计。输入是同一 3,000 条 known-validation；以 CE 错分的 799 条
+样本定义子组，计算真实类 rank、MRR、top-k 与配对 rank 优劣。EMA 相对 online teacher 在该
+子组 top-1 `+4.01 pp`、MRR `+0.0241`、平均真实类 rank `6.68→6.43`，但 top-5
+`66.58%`，低于 online 的 `67.21%`，更低于 CE 的 `77.22%`；top-10 也低于 CE
+（`80.73%` vs `90.61%`）。EMA 对 online 的配对 rank better/equal/worse 为
+`37.67%/30.66%/31.66%`，平均 rank advantage `+0.255`。结果符合“少数样本被纠正到 top-1，
+但整体排序质量仍弱于 CE”的描述性解释，不证明 teacher-target transfer 有用，也不构成新类发现
+证据。没有训练、校准、筛选或 unknown/test 评估；不据此开启新训练分支，维持 EMA→student
+stop decision。报告为本地 gitignored `analysis/team_a_ema_teacher_rank_complementarity_20261205_s2189.json`
+（SHA-256 `CA4FED381B7F521D30F5AABB59665EA0C2C1BCE4F901E2DF5319E6331FD74183`），
+协议和限制见 [`ema_teacher_rank_complementarity_audit_20261205.md`](docs/team_a_representation/ema_teacher_rank_complementarity_audit_20261205.md)。
+runner 编译、参数与配置/epoch 预检通过；相关专项测试 `7 passed`，`git diff --check` 通过。
+
 ## 2026-12-05：PL-KD 暗排序蒸馏文献候选筛查
 
 继续寻找区别于换 backbone/权重及 uncertainty reweighting 的候选，审阅了
