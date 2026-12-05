@@ -13,6 +13,22 @@ split–teacher 配对。故本轮仅登记为跨工作流候选，不实现、�
 边界见 [`pl_kd_dark_ranking_candidate_screen_20261205.md`](docs/team_a_representation/pl_kd_dark_ranking_candidate_screen_20261205.md)。
 未使用 OOD/test 标签或指标，也未改变既有停止决策。
 
+## 2026-12-05：RDD 表征差异蒸馏候选筛查
+
+继续搜索不依赖混合未知池的教师/学生表示关系方法，审阅 Mugisha 与 Irakiza 的
+Representational Difference Distillation（arXiv:2610.15997v1）。RDD 周期性计算
+teacher/student pairwise distance ranks 的不对称差异亲和矩阵，再引导带 memory bank
+的对比正负样本选择与逐样本加权；这不同于当前均匀 batch relational KD，也不同于 CRD，
+但其 memory contrastive 核心与 CRD 重叠。论文只报告 ResNet-32x4→ResNet-8x4 的 CIFAR-100
+单 seed、240 epoch 结果，并自述 RDD/CRD 差异小于常见 seed 波动。公开实现未找到。
+关键前置门也不满足：已登记的三个 known-only split 上，当前 formal teacher 的
+same-label purity@5、hit@5 都低于 CE 学生；CRD 因此已停用当前教师作为邻域锚点。没有
+fresh split–matched teacher。故不实现、不训练、不重用旧 split 做 RDD 性能筛查。若未来
+新教师通过 known-only 邻域门，再考虑实现，并先覆盖 rank ties、方向、self-neighbor、memory
+identity/refresh 与恢复状态单测。完整审查见
+[`rdd_representational_difference_candidate_screen_20261205.md`](docs/team_a_representation/rdd_representational_difference_candidate_screen_20261205.md)。
+未访问 unknown/test 数据或标签。
+
 ## 2026-12-05：iBOT 候选教师资格审计
 
 已找到并本地校验官方 iBOT ViT-S/16 ImageNet-1K checkpoint（86,710,517 bytes；SHA-256
