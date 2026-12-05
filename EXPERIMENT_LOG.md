@@ -1,5 +1,18 @@
 # 基于不确定性知识蒸馏的新类发现方法
 
+## 2026-12-05：PL-KD 暗排序蒸馏文献候选筛查
+
+继续寻找区别于换 backbone/权重及 uncertainty reweighting 的候选，审阅了
+Denipitiyage et al. 的 PL-KD 论文（arXiv:2611.40337v1）。其把教师概率与
+Plackett–Luce/ListMLE 式逐样本类别排序结合；本地代码无 PL-KD/ListMLE/RankOOD，
+与 LUD 的 Spearman rank correlation 也非同一损失。论文在 CIFAR-10/100、ImageNet-200
+ResNet-18 上使用 100 epochs，报告核心是 OOD AUROC/FPR95；其预算和 endpoint 与当前
+Team A known-only 教师/表征门不同。未找到论文所指的官方开源实现，也没有可用 fresh
+split–teacher 配对。故本轮仅登记为跨工作流候选，不实现、不训练、不生成 split；若后续
+确认可做，先完成公式级单测，再注册 fresh-split 对照和有权限的 OOD 评估。完整审查和
+边界见 [`pl_kd_dark_ranking_candidate_screen_20261205.md`](docs/team_a_representation/pl_kd_dark_ranking_candidate_screen_20261205.md)。
+未使用 OOD/test 标签或指标，也未改变既有停止决策。
+
 ## 2026-12-05：iBOT 候选教师资格审计
 
 已找到并本地校验官方 iBOT ViT-S/16 ImageNet-1K checkpoint（86,710,517 bytes；SHA-256
