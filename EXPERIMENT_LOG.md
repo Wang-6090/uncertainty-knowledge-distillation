@@ -1,5 +1,29 @@
 # 基于不确定性知识蒸馏的新类发现方法
 
+## 2026-12-05：known-only SimCLR 教师候选审查；转向 EMA/KD 表征归因审计
+
+核对了 Google Research SimCLR 论文/官方仓库、当前 NT-Xent 实现、CIFAR 增强及
+近期 Team A 的监督对比/教师/学生结果。仓库 NT-Xent 只用于 discovery pool，已有
+known-label SupCon 也不等同于无标签双视图预训练；因此 SimCLR 机制确实未被直接试过。
+但官方单卡 CIFAR 配方是 ResNet-18、batch 512、1000 epochs、温度 0.5；论文同时指出
+原始大 batch 超参不能直接迁移到小 batch。项目如改成 ImageNet-pretrained ResNet-34、
+known-only 60 类子集、不同图像分辨率和较短预算，便会引入未验证优化器、增强及预算
+假设；即使已知类教师筛查通过，也不能解决 EMA teacher 在学生 KD 中未优于 CE 的现有
+瓶颈。故本轮不生成 split、不实现或训练 SimCLR；该判断只表示当前 Team A 屏查不具备
+足够可比性，不是对 SimCLR 方法效果的否定。GPU 合成吞吐测试（不读取 CIFAR 数据）显示
+ResNet-34、64px、FP16、两视图 batch 128/512 约需 `0.55/0.31` 小时完成 100 epochs，
+说明主要阻碍是方法与协议适配，不是显存或算力；实测值不含真实数据增强/加载时间。
+来源和边界见 [`simclr_known_only_teacher_candidate_screen_20261205.md`](docs/team_a_representation/simclr_known_only_teacher_candidate_screen_20261205.md)。
+
+更直接的问题是 EMA 教师两 split 的 known-only 质量门均通过，但 seed 2189 的 EMA-KD
+学生没有优于 online-KD，且两者都低于 CE。为区分教师表征局部类别结构与学生迁移结果，
+另登记一个只读 retrospective audit：同一 semantic-hard seed 2189 的 27,000 个 known-train
+样本作检索库、3,000 个 known-validation 样本作查询，对齐 online/EMA ResNet-34 与
+CE/online-KD/EMA-KD ResNet-18 五个已有 checkpoint，比较已知分类、NLL、表征几何及
+same-label purity@5/hit@5。该审计不训练、不重新选 checkpoint、不访问未知/测试数据，
+不更改此前 EMA→student stop decision；协议先行记录于
+[`ema_student_neighborhood_attribution_audit_20261205.md`](docs/team_a_representation/ema_student_neighborhood_attribution_audit_20261205.md)。
+
 ## 2026-12-05：PL-KD 暗排序蒸馏文献候选筛查
 
 继续寻找区别于换 backbone/权重及 uncertainty reweighting 的候选，审阅了
