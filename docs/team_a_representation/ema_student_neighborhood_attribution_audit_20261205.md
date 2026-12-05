@@ -61,4 +61,43 @@ unknown/test rows, or modify defaults under this audit.
 
 ## Result
 
-Pending execution after the protocol and audit implementation are committed.
+The frozen-checkpoint audit completed on CUDA. All five models were evaluated
+on exactly 3,000 known-validation queries against the same 27,000 known-train
+retrieval bank. The runner validated the seed/split/configuration/horizon,
+sample IDs, and known-label alignment before comparing models. The online
+teacher checkpoint does not serialize a selected-epoch field; its selected
+epoch is recoverable as epoch 13 from the saved config and validation history.
+The EMA checkpoint does serialize `ema_best_epoch=15`, matching its saved
+config/history. This is a provenance limitation of the older online artifact,
+not an inferred epoch mismatch.
+
+| Model | Known-val accuracy | NLL | Macro purity@5 | Hit@5 | Normalized within-class cosine distance | Between/total scatter |
+|---|---:|---:|---:|---:|---:|---:|
+| Online teacher | 61.30% | 1.8120 | 64.37% | 79.73% | 0.1857 | 0.4126 |
+| EMA teacher | 63.77% | 1.7195 | 65.98% | 80.63% | 0.1821 | 0.4147 |
+| CE-only student | 73.37% | 0.9422 | 69.56% | 85.93% | 0.2310 | 0.4404 |
+| Online-KD student | 71.70% | 1.0236 | 68.93% | 85.90% | 0.2303 | 0.4332 |
+| EMA-KD student | 71.67% | 1.0152 | 69.11% | 85.93% | 0.2252 | 0.4399 |
+
+EMA teacher versus online teacher has descriptive changes of `+2.47 pp`
+accuracy, `−0.0925` NLL, `+1.61 pp` macro purity@5, and `+0.90 pp` hit@5.
+Its normalized within-class distance decreases by `0.0036` and scatter rises
+by `0.0021`. EMA-KD versus online-KD has nearly unchanged accuracy
+(`−0.03 pp`), NLL improves by `0.0084`, macro purity@5 rises by `0.18 pp`,
+and hit@5 is unchanged. EMA-KD has lower within-class distance than
+online-KD (`−0.0051`) but higher scatter (`+0.0067`). Relative to CE-only,
+EMA-KD remains `1.70 pp` lower in accuracy with `0.0730` higher NLL; its
+purity@5 is `0.45 pp` lower and hit@5 is tied.
+
+This is consistent with modestly better local known-class neighborhoods for
+the EMA teacher, but it does not show that this information transfers to a
+better student: the two KD students are practically tied on this one split,
+and both lag the CE-only student on accuracy. Geometry and neighborhood
+summaries are descriptive, not causal evidence or novel-class/GCD evidence.
+The registered stop decision is unchanged: no EMA-KD continuation, coefficient
+search, unknown/test evaluation, or default change follows from this audit.
+Machine-readable output is local/gitignored at
+`analysis/team_a_ema_student_neighborhood_attribution_20261205_s2189.json`
+(SHA-256 `7858C7EAC9870F1B7208087CCFFA95CF1741697C9ECC60077E400F42DB185FA6`).
+The audit script compiled cleanly; its focused unit tests passed (`2 passed`),
+and the audit plus neighborhood/geometry helper test set passed (`8 passed`).

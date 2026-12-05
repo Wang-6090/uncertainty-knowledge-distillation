@@ -24,6 +24,8 @@ same-label purity@5/hit@5。该审计不训练、不重新选 checkpoint、不�
 不更改此前 EMA→student stop decision；协议先行记录于
 [`ema_student_neighborhood_attribution_audit_20261205.md`](docs/team_a_representation/ema_student_neighborhood_attribution_audit_20261205.md)。
 
+只读审计已完成：五个冻结模型均使用相同 27,000 known-train 检索库和 3,000 known-validation 查询。EMA teacher 相对 online teacher 的 known-validation accuracy `+2.47 pp`、NLL `−0.0925`、macro purity@5 `+1.61 pp`、hit@5 `+0.90 pp`；normalized within-class cosine distance `−0.0036`，between/total scatter `+0.0021`。但 EMA-KD 相对 online-KD accuracy `−0.03 pp`、NLL `−0.0084`、purity@5 `+0.18 pp`、hit@5 持平；相对 CE-only accuracy 仍低 `1.70 pp`、NLL 高 `0.0730`。因此仅能描述为 EMA teacher 的已知类邻域略好，但该结构没有显示为 EMA-KD 学生的明确收益；不能据此推断因果或新类发现表现，维持停止 EMA→student 迁移的决定。全程只读 frozen checkpoint，未构造/迭代 unknown/test；机器 JSON 为 gitignored `analysis/team_a_ema_student_neighborhood_attribution_20261205_s2189.json`。在线 teacher checkpoint 未保存 best-epoch 字段，epoch 13 由同一 config 与 history 核实；EMA checkpoint 保存 `ema_best_epoch=15`。脚本 `scripts/audit_ema_student_neighborhood_attribution.py` 编译通过，报告结构/known-only 隔离断言通过，专项测试 `2 passed`（需 `python -m pytest` 调用）；`git diff --check` 通过。
+
 ## 2026-12-05：PL-KD 暗排序蒸馏文献候选筛查
 
 继续寻找区别于换 backbone/权重及 uncertainty reweighting 的候选，审阅了
