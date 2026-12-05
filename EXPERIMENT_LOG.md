@@ -1,5 +1,20 @@
 # 基于不确定性知识蒸馏的新类发现方法
 
+## 2026-12-05：SPRKD 弱教师候选证据与 Team A 适配筛查
+
+针对 EMA 只带来少量 top-1 修正、未改善整体 teacher rank 的结果，检索并核对了
+SPRKD（arXiv:2607.23346v1）及论文链接的官方仓库固定提交
+`67f587907ace8a2e4373473ecdae648e04871a29`。该方法是 Hessian/saddle trajectory
+追踪、参数区域聚合与 student 参数注入，不是新的 logits/uncertainty KD 损失。官方
+README 的 errata 指出：v1 Response-KD 对照漏掉标签目标且 KD 输入已经 Softmax；原 NHE
+未实际更新参数；多教师 saddle aggregation 只保留一个缩放 snapshot；论文 CIFAR-100/MNIST
+补充结果没有对应代码或日志，修正版五 seed/500 epoch 复现仍未完成，当前 epoch-level
+日志也未显示 SPRKD 高于 scratch control。加上该方法不直接针对 novel geometry、依赖 Hessian
+轨迹与架构适配且无当前 fresh split–teacher 输入，决定不移植、不训练；这是否定当前可比性与
+证据门，不是宣称修正版方法无效。来源、版本与复核限制见
+[`sprkd_weak_teacher_candidate_screen_20261205.md`](docs/team_a_representation/sprkd_weak_teacher_candidate_screen_20261205.md)。
+未复制代码、未加载本地数据/模型、未进行 CIFAR 或 unknown/test 评估。
+
 ## 2026-12-05：known-only SimCLR 教师候选审查；转向 EMA/KD 表征归因审计
 
 核对了 Google Research SimCLR 论文/官方仓库、当前 NT-Xent 实现、CIFAR 增强及
