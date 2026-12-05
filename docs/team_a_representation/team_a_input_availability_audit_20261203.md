@@ -45,3 +45,20 @@ known-only isolation, baseline/control, estimand, stopping gates, and output
 paths. This audit itself changes no defaults and makes no claim about KD or
 novel-class discovery quality.
 
+## Follow-up inventory after DINO-v1 screen (2026-12-05)
+
+After the registered seed-2194 DINO-v1 screen completed, I repeated a
+read-only inventory of `splits/semantic_hard` and recent Team A teacher
+configs. Seed 2194 is present but consumed by the completed DINO-v1/ResNet-34
+package comparison; seed 2193 is associated with the interrupted earlier
+DINO screen, seed 2192 with the ResNet-50 candidate screen, and seed 2190
+with the engineering-only student-resume replay. No seed-2195 split or
+split-matched teacher config is present. Older split directories are
+previously registered or used and are not substitutes for a fresh input.
+
+Conclusion is unchanged: no empirical Team A continuation is eligible from
+current artifacts. A new performance study still needs an explicitly
+registered fresh split and provenance-matched teacher. This inventory did
+not inspect unknown/test labels or metrics, load training datasets, or run
+models.
+
