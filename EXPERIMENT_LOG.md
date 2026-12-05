@@ -10323,3 +10323,26 @@ seed `2193` 的 ResNet-34 control 已完成；DINO frozen linear head 在用户�
 在 DINO-v1 package 按预登记门槛被否决后，回查已有 Team A 的 SupCon、proxy/center/prototype、feature/relational KD、CRD、ReLKD、CloSeR 与 spectral-routing 记录，避免再做相近方法。随后阅读 InfoSculpt（arXiv:2601.10098v1）及 SpectralGCD（ICLR 2026，arXiv:2602.17395v2）全文方法段；SpectralGCD 另核对作者官方仓库 README。两者各自的关键表示学习机制均使用 mixed known/unlabeled GCD 数据：InfoSculpt 的 instance-level CMI 作用于 all-data；SpectralGCD 通过 CLIP image/concept cross-modal 表示、数据集级谱筛选和双向蒸馏训练 GCD 学生。它们不构成可忠实移植到 Team A known-only teacher 屏查的独立候选；拆出 labeled-only 部分会变成未验证的新方法，并跨入发现工作流。未复制/运行代码，未生成 split、访问 unknown/test 或训练。当前没有可用 fresh split–matched teacher，因此不另起性能实验。论文范围和停止决策详见 [`recent_gcd_representation_literature_screen_20261205.md`](docs/team_a_representation/recent_gcd_representation_literature_screen_20261205.md)。
 
 **继续筛查蒸馏候选：** 阅读 Gao et al. 的 LUD（*Scientific Reports*, 2024-12-28；DOI `10.1038/s41598-024-82647-6`）全文及其方法/实验段，并搜索本地实现。LUD 含类别置信度加权/屏蔽、category/sample 两级 Spearman logit 相关损失和动态温度；现有 Team A 有逐样本 uncertainty weighting、selective/target-repair KD 与 feature-distance relational KD，但未发现相同的 logit-rank objective，因此机制并非完全重复。不过论文是 CIFAR-100 闭集压缩、480 epoch SGD 配置，且作者明确指出其依赖 teacher quality；本地 teacher 质量及互补性前置审计未过，seed 2194 DINO package 亦已按几何/NLL 门停止，且没有 fresh split–teacher 输入。故本次不实现、不训练，不把多个 LUD 组件打包引入；仅把 logit-rank objective 作为有条件的 future hypothesis，须待新的 teacher 先过 known-only 质量门后再单独预注册组件级对照。论文筛查与限制见 [`lud_logit_uncertainty_kd_candidate_screen_20261205.md`](docs/team_a_representation/lud_logit_uncertainty_kd_candidate_screen_20261205.md)。未访问 unknown/test、未修改代码、未运行模型。
+
+### 2026-12-05：Team B/C 分支结论吸收与本地移植审查
+
+只读审查远端 `lky` (`fb6775f`) 与 `qiyuhan` (`575b3d6`)，当前 WXY (`codex/wxy-3407-audit`,
+`16d5303`) 已包含 `origin/main` 且领先 148 commits，无需同步合并。B 线报告称
+scratch/shared rejector 三种子无稳定收益（AUROC `0.5370±0.0061` vs `0.5324±0.0144`），
+分数排序弱且约 13% 样本候选标记跨种子翻转；实际学生预算 16 epochs，不能和 30 epoch
+历史值混表。核验发现其 formal runner 默认 dry-run 请求 teacher/student 各 60 epochs，
+故报告结论无法由默认命令直接复现，必须找回实际运行配置与 checkpoint 选择/还原记录。
+
+C 线报告定位候选池质量为主要瓶颈（纯度 `0.3482±0.0080`、未知召回 `0.0404±0.0033`），
+不晋升 PCA 或某一聚类器。冻结候选池、哈希完整性、标签隔离以及 oracle-K 仅作诊断的协议
+可复用；但检查到该分支文档要求 `--save-candidate-pool`，而分支代码中没有该选项/导出器，
+本机也没有对应 NPZ 和 metadata，故不能复现端到端候选导出及多种子数值。
+
+在两个 detached 临时 worktree 验证：C 冻结池专项测试 `11 passed`；B uncertainty-KD/core
+测试 `283 passed`，另一个测试因临时 worktree 不含 CIFAR 数据而未能执行（排除此项后仍
+283 passed）；B formal runner `--dry-run` 命令生成通过，但只验证参数拼装，不是训练或指标复现。
+WXY 已有阈值稳定性、候选污染、类别组成与汇总审计，B 的主要工具已有等价/重叠实现；C 的
+分析消费者若没有缺失的 exporter 无法独立落地。按此审计决定不 cherry-pick 代码，保留
+B/C 的结论和协议设计要点，待 B 配置溯源、C 导出接口补齐、并与现有 WXY API 做 fixture
+对比测试后再考虑移植。未训练、未合并、未提交或推送。详见
+[`docs/team_bc_branch_review_20261205.md`](docs/team_bc_branch_review_20261205.md)。
