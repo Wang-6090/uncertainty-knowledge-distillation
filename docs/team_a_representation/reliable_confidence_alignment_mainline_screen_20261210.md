@@ -96,3 +96,21 @@ RCA 把主线问题从“如何更好地估计教师已知类错误”拉回到�
 合同仍有两个未解决的准入问题：本地 teacher 输出 logits 与一个 sigmoid 风险分数，没有 Dirichlet evidence/concentration；如何从只经过 known-only 数据的 teacher 得到固定且可校准的浓度目标尚无证据。现有 learned uncertainty head 在已做的 teacher-error 比较中不如简单置信基线，因此不能直接拿它充当浓度。其次，knownness/anchor gate 必须来自独立已知数据角色，且证明不会把大量语义近邻 novel 样本错误吸进 known anchors；否则二阶对齐只是重复现有 pseudo-known CE 并可能加剧边界污染。
 
 因此现在不写训练 loss、不生成 seed 2203、不启动 CIFAR 训练。seed 2202 已用于 fresh-split GCD 评估，seed 3407 也出现在现有 paired run 中；不能把它们或其他已有 split 当作未使用输入。当前没有文档证明存在 unused fresh split–teacher pair。Stanford Dogs 数据许可尚未完成核实，CUB 未完整获取。先解决浓度目标来源、anchor-role 隔离和外部确认数据资格，再决定是否进入 synthetic integration tests 与 fresh-split 注册。若这些条件不能满足，RCA-K-free 适配应保持 no-go，主结论保留为“已实现不确定性 KD，但尚未证明能稳定改善完整 GCD”。
+
+## Dirichlet 浓度目标的可识别性审查（2026-12-11）
+
+对“从现有 known-only teacher 输出构造浓度目标”做数学与数据角色审查。teacher logits 经 softmax 得到均值向量 `p` 后，所有 `alpha = S p`（任意 `S > 0`）都有相同 Dirichlet 均值；logits 本身不识别总浓度 `S = sum(alpha)`。`S` 决定 Dirichlet 方差/预测不确定性，因此不能把 `softmax(logits)` 唯一转换为完整 Dirichlet target。
+
+可想到的 `S` 来源有三类，但都不能直接充当论文 RCA 的等价目标：
+
+| 浓度来源 | 可得到什么 | 主要问题 | 当前判断 |
+|---|---|---|---|
+| 固定常数或由 max-softmax/熵映射 | 每个样本一个确定的 `S` | 是对已有 logits 置信度的重编码；没有新增 teacher 信息，映射 scale/shape 需任意设定或调参 | 不值得直接训练 |
+| known-only calibration 标签拟合 `S(x)` | 预测正确率/错误风险的校准浓度 | 变成已知类错误校准器；只能在校准角色评估，不能推断 mixed unknownness；同一角色拟合并报告效能会泄漏 | 可先做只读资格核验，但现成角色已参与历史模型选择，不能充当新确认角色 |
+| teacher evidence head 以 known labels 训练 | 可学习每类 evidence 与总浓度 | 属于新 teacher 训练目标，需定义 evidential risk/KL、抗过度自信正则和 checkpoint 选择；不再是“从现有 teacher 得目标”，需要新的 teacher recipe 和 split | 当前输入/预算不足，不启动 |
+
+如果校准路线未来获准进入，最少需要训练、校准、选择、最终 known-only audit 角色分开；所有样本只来自 known training split。主要比较应是 max-softmax/温度校准与 calibrated correctness；同时报告 classwise Brier/NLL、ECE 或 reliability curve、错误排序 AUROC、concentration 与正确率的单调关系及跨类别最差/覆盖。即使这道 known-only 门通过，也只证明 `S(x)` 能描述已知预测可靠性，不证明它能识别 novel 样本或减少聚类污染。
+
+Anchor gate 存在独立识别问题：已知校准器在 mixed pool 上给出的是“teacher 对该样本会答对的估计”，不是“该样本属于 known”的概率。语义近邻 novel 可能被高置信吸入 anchors；单靠 known-only 数据无法估计这种 contamination。必须先有预注册的候选/knownness 选择规则，再用 sealed discovery pool 一次性评估 anchor precision/coverage 与新类候选损害；这些标签不得反馈到 gate、checkpoint 或超参数选择。当前未知/测试角色已反复用于项目开发，外部未触碰评估集尚未取得，所以不能用现有 CIFAR 历史冒充确认。
+
+因此，本轮的前置门结论是：现有 teacher logits 能给 Dirichlet mean，不能给可识别的 teacher concentration；known-only 校准浓度至多重述 classifiability，不能单独提供 unknownness。继续的第一项可执行工作应审计“是否已有完全独立且未用于 teacher/checkpoint/方法选择的 known calibration role”；若没有，停止 RCA 浓度路线，优先取得合格外部数据/新 teacher 输入，而不是添加任意公式或启动 fresh CIFAR 调参。

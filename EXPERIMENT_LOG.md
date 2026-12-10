@@ -1,5 +1,11 @@
 # 基于不确定性知识蒸馏的新类发现方法
 
+## 2026-12-11：RCA Dirichlet 浓度目标可识别性审查
+
+审查“能否从现有 known-only teacher 构造 Dirichlet 蒸馏目标”。若 logits softmax 为 `p`，则任意 `alpha = S p, S>0` 有相同均值；logits 不识别总浓度 `S`，而 `S` 决定 Dirichlet 方差，因此不能由现有 teacher 唯一恢复完整 concentration target。常数/熵映射只是重新编码已有置信；在 known-only 标签拟合 `S(x)` 则成为错误风险校准器，只能证明 known classifiability，不能推断 unknownness；训练 evidence head 又会变成新 teacher 方法和额外训练目标，非无损迁移 RCA。
+
+进一步核对数据角色：seed 2202 的 known-only selection/calibration 虽分开，但 calibration role 已用于注册 screen 诊断及 detector 阈值拟合，不能作为新浓度校准+独立验证角色；seeds 2173/2176/2180/2181 的 learned uncertainty validation 已参与历史 checkpoint/method 开发；跨 split source audit 也显示 semantic-hard seeds 共享大量 CIFAR 图像来源。未发现完全未触碰的 known calibration/qualification pair。Anchor gate 也不能由 known correctness calibration 解决：高置信语义近邻 novel 仍可能进入 anchors，需在新建、隔离的 sealed discovery role 一次性评估，但当前没有合格外部评估源。因此本阶段 no-go：不造任意浓度映射、不加 evidence head、不生成 split 或训练。可识别性推导、三种浓度来源的利弊、anchor gate 边界及未来所需角色见 [`reliable_confidence_alignment_mainline_screen_20261210.md`](docs/team_a_representation/reliable_confidence_alignment_mainline_screen_20261210.md)。只读代码和既有协议/记录，无模型加载、数据读取或实验运行。
+
 ## 2026-12-11：K-free RCA 适配合同审查与实证准入门
 
 沿着 12/10 的历史 Auto-K 配对筛查，继续评估是否应马上开启 fresh-split 确认实验。回顾结果中 53 个配对单元、32 个 split-seed 块的变化方向不一致，不能支持重新搜索 scalar uncertainty-KD 权重。进一步对照 RCA 与本地 `alpha_discovery_known_consistency` 后，形成 K-free 适配合同草案：输出维度只能是 `K_known+1`（known 类加一个 pooled reject）；Dirichlet evidence 只表述 known-class 置信，reject 是独立 knownness 量；unknown/低置信样本不得被强制蒸馏到某个 known 类；新类划分仍由冻结后的普通表示和 Auto-K 完成。唯一待验证的新增机制应是已知 anchor 上的浓度二阶对齐，并与相同 anchor 上的 soft-logit KD 比较，避免把现有 hard pseudo-label consistency 改名重复。
