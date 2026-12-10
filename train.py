@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import copy
 import hashlib
+import json
 import os
 import pickle
 from pathlib import Path
@@ -24,13 +25,20 @@ from novel_discovery.data import (
     build_outlier_dataset,
     build_transforms,
     dataset_source_indices,
+    dataset_source_keys,
     known_proportion,
     make_class_split,
     split_known_indices,
+    split_known_train_selection_monitor_indices,
 )
 from novel_discovery.joint_discovery import NovelPrototypeHead, combine_known_novel_logits
 from novel_discovery.metrics import compute_auroc
 from novel_discovery.models import build_model
+from novel_discovery.frozen_candidate_pool import (
+    build_frozen_candidate_pool_arrays,
+    frozen_candidate_pool_report_summary,
+    write_frozen_candidate_pool,
+)
 from novel_discovery.pipeline import (
     build_loader,
     calibrate_threshold,
@@ -58,6 +66,7 @@ from novel_discovery.pipeline import (
     calibration_diagnostics,
     fit_temperature,
     run_discovery,
+    validate_k_free_auto_k_inputs,
     collect_activation_clip_value,
     fit_feature_rejector,
     fit_class_holdout_rejector_ensemble,
@@ -114,6 +123,8 @@ def validate_rejector_configuration(args):
             "virtual_rejector; choose a rejector score mode or use "
             "--rejector-feature-mode embedding"
         )
+
+
     if args.rejector_training == "class_holdout":
         if args.score_mode not in {
             "feature_rejector",
@@ -163,6 +174,66 @@ def validate_rejector_configuration(args):
             "the unlabeled mixed pool; use soft_pu or nnpu, or explicitly "
             "select pseudo-unknown candidates"
         )
+
+
+def validate_auto_k_checkpoint_provenance(
+    cluster_k, checkpoint, training_config=None
+):
+    """Reject checkpoints jointly trained with a preset-width novel head."""
+    provenance = checkpoint.get("training_provenance")
+    provenance_joint = (
+        provenance.get("joint_discovery")
+        if isinstance(provenance, dict)
+        else None
+    )
+    joint_head_present = checkpoint.get("joint_novel_head") is not None
+    config_joint = (
+        training_config.get("joint_discovery")
+        if isinstance(training_config, dict)
+        else None
+    )
+    if cluster_k != "auto":
+        return {
+            "required": False,
+            "eligible": None,
+            "reason": "explicit_oracle_k_diagnostic",
+        }
+    if joint_head_present or provenance_joint is True or config_joint is True:
+        raise ValueError(
+            "K-free Auto-K cannot use a checkpoint marked as jointly trained "
+            "with a preset novel-head width; use a checkpoint trained without "
+            "--joint-discovery. "
+            "For older checkpoints, missing provenance does not prove eligibility."
+        )
+    if provenance_joint is not False and config_joint is not False:
+        raise ValueError(
+            "Cannot verify K-free Auto-K checkpoint provenance: no explicit "
+            "joint_discovery=false marker was found in checkpoint metadata or "
+            "the adjacent training config. Re-run training with this version or "
+            "provide a complete train_student_config.json; oracle-K remains "
+            "available for historical diagnostics."
+        )
+    return {
+        "required": True,
+        "eligible": True,
+        "joint_discovery": False,
+        "source": (
+            "checkpoint.training_provenance"
+            if provenance_joint is False
+            else "adjacent_training_config"
+        ),
+    }
+
+
+def student_checkpoint_training_provenance(args, known_class_count):
+    """Persist whether the student representation was trained with a novel-K head."""
+    joint_discovery = bool(args.joint_discovery)
+    return {
+        "joint_discovery": joint_discovery,
+        "joint_num_novel": int(args.joint_num_novel) if joint_discovery else None,
+        "known_class_count": int(known_class_count),
+        "novel_k_free_representation_claim": not joint_discovery,
+    }
 
 
 def rejector_protocol_metadata(args):
@@ -523,6 +594,14 @@ def build_parser():
         )
         p.add_argument("--batch-size", type=int, default=64)
         p.add_argument("--num-workers", type=int, default=4)
+        p.add_argument(
+            "--fail-on-collapsed-known-features",
+            action="store_true",
+            help=(
+                "For teacher/student training, stop at the first epoch whose "
+                "known-selection encoder features are non-finite or collapsed."
+            ),
+        )
         p.add_argument("--backbone", default="resnet18")
         p.add_argument("--teacher-backbone", default=None)
         p.add_argument("--student-backbone", default=None)
@@ -541,9 +620,9 @@ def build_parser():
             type=float,
             default=1.0,
             help=(
-                "Multiply the learning rate of the student encoder only. "
-                "Values below 1 preserve pretrained features during fine-tuning; "
-                "default 1.0 keeps the historical behavior."
+                "Multiply the encoder learning rate for teacher/student training "
+                "while keeping heads at --lr. Values below 1 use smaller encoder "
+                "updates; default 1.0 keeps the historical behavior."
             ),
         )
         p.add_argument(
@@ -908,6 +987,14 @@ def build_parser():
         ),
     )
     p.add_argument(
+        "--known-monitor-split",
+        action="store_true",
+        help=(
+            "For known-only CIFAR-100 teacher/student training, reserve a fixed, "
+            "class-stratified monitor subset separate from checkpoint selection."
+        ),
+    )
+    p.add_argument(
         "--freeze-encoder",
         action="store_true",
         help="Freeze teacher encoder parameters and BatchNorm running statistics; train heads only.",
@@ -1063,6 +1150,23 @@ def build_parser():
         "--known-only-student-data",
         action="store_true",
         help="Construct only known-class CIFAR train/validation datasets; do not build unknown pool or test datasets.",
+    )
+    p.add_argument(
+        "--known-monitor-split",
+        action="store_true",
+        help=(
+            "For known-only CIFAR-100 teacher/student training, reserve a fixed, "
+            "class-stratified monitor subset separate from checkpoint selection."
+        ),
+    )
+    p.add_argument(
+        "--allow-discovery-label-diagnostics",
+        action="store_true",
+        help=(
+            "Expose known/novel and raw class labels from the unlabeled discovery "
+            "pool to per-epoch diagnostics. These labels do not enter the loss, "
+            "but using them breaks a sealed-label protocol; disabled by default."
+        ),
     )
     p.add_argument(
         "--dedicated-student-loader-rng",
@@ -2778,6 +2882,14 @@ def build_parser():
         help="Skip clustering and report only open-set detection metrics.",
     )
     p.add_argument(
+        "--save-candidate-pool",
+        action="store_true",
+        help=(
+            "Save a label-free candidate set and aligned raw features from the "
+            "evaluated discovery pool for later frozen-pool analysis."
+        ),
+    )
+    p.add_argument(
         "--boundary-uncertainty-band-multiplier",
         type=float,
         default=0.0,
@@ -3520,6 +3632,92 @@ def build_encoder_optimizer_groups(encoder, base_lr: float, layer_decay: float =
     ]
 
 
+def build_teacher_optimizer_groups(model, base_lr: float, encoder_lr_scale: float = 1.0):
+    """Keep teacher heads at the base LR while optionally scaling encoder updates."""
+    encoder_lr_scale = float(encoder_lr_scale)
+    if not np.isfinite(encoder_lr_scale) or encoder_lr_scale < 0.0:
+        raise ValueError("encoder_lr_scale must be finite and non-negative")
+    encoders = [model.encoder]
+    rejection_encoder = getattr(model, "rejection_encoder", None)
+    if rejection_encoder is not None:
+        encoders.append(rejection_encoder)
+    encoder_ids = {
+        id(parameter)
+        for encoder in encoders
+        for parameter in encoder.parameters()
+    }
+    groups = []
+    for encoder in encoders:
+        groups.extend(
+            build_encoder_optimizer_groups(
+                encoder, base_lr=float(base_lr) * encoder_lr_scale
+            )
+        )
+    head_parameters = [
+        parameter
+        for parameter in model.parameters()
+        if id(parameter) not in encoder_ids and parameter.requires_grad
+    ]
+    if head_parameters:
+        groups.append({"params": head_parameters, "lr": float(base_lr)})
+    return groups
+
+
+def enforce_known_representation_health(
+    args, epoch: int, geometry_stats: dict, history: list, train_stats: dict | None = None
+):
+    """Optionally stop a training run as soon as known-selection features collapse."""
+    if not getattr(args, "fail_on_collapsed_known_features", False):
+        return
+    collapsed = (
+        int(geometry_stats.get("geometry_samples", 0)) <= 0
+        or not bool(geometry_stats.get("feature_finite", False))
+        or bool(geometry_stats.get("feature_is_collapsed", True))
+    )
+    gradient_norm = None if train_stats is None else train_stats.get(
+        "ce_encoder_gradient_norm_first_batch"
+    )
+    gradient_failed = (
+        getattr(args, "fail_on_collapsed_known_features", False)
+        and (
+            gradient_norm is None
+            or not np.isfinite(float(gradient_norm))
+            or float(gradient_norm) <= 0.0
+        )
+    )
+    if not collapsed and not gradient_failed:
+        return
+
+    failure_path = Path(args.work_dir) / "known_representation_guard_failure.json"
+    if failure_path.exists():
+        raise FileExistsError(
+            "refusing to overwrite an existing known-representation guard record: "
+            f"{failure_path}"
+        )
+    ensure_dir(failure_path.parent)
+    save_json(
+        failure_path,
+        {
+            "status": "aborted_known_representation_collapse",
+            "command": str(args.command),
+            "failed_epoch": int(epoch),
+            "selection_geometry": geometry_stats,
+            "training_ce_encoder_gradient_norm_first_batch": gradient_norm,
+            "failure_reason": (
+                "collapsed_or_nonfinite_selection_features" if collapsed
+                else "zero_or_nonfinite_first_batch_ce_encoder_gradient"
+            ),
+            "config": vars(args),
+            "completed_epoch_history": history,
+            "monitor_accessed": False,
+        },
+    )
+    raise RuntimeError(
+        f"known-only representation/CE-gradient health check failed at epoch {epoch}; "
+        f"training stopped and failure record saved to {failure_path}"
+    )
+
+
 def scheduled_weight(
     epoch: int,
     warmup_epochs: int = 0,
@@ -4021,18 +4219,37 @@ def build_known_only_teacher_bundle(args):
         known_to_index[int(train_full.base.targets[source_index])]
         for source_index in train_full.allowed_indices
     ]
-    stratification_labels = (
-        known_labels if args.known_split_mode == "stratified" else None
-    )
-    train_indices, validation_indices = split_known_indices(
-        len(train_full), val_ratio=0.1, seed=args.seed, labels=stratification_labels
-    )
+    monitor_indices = None
+    if getattr(args, "known_monitor_split", False):
+        train_indices, validation_indices, monitor_indices = (
+            split_known_train_selection_monitor_indices(known_labels, seed=args.seed)
+        )
+    else:
+        stratification_labels = (
+            known_labels if args.known_split_mode == "stratified" else None
+        )
+        train_indices, validation_indices = split_known_indices(
+            len(train_full), val_ratio=0.1, seed=args.seed, labels=stratification_labels
+        )
     return SimpleNamespace(
         train=Subset(train_full, train_indices),
         val=Subset(validation_full, validation_indices),
+        monitor=(Subset(validation_full, monitor_indices) if monitor_indices is not None else None),
         known_classes=known_classes,
         novel_classes=novel_classes,
     )
+
+
+def known_only_role_source_hashes(bundle):
+    """Hash ordered CIFAR source identities for the opt-in sealed-monitor path."""
+    if getattr(bundle, "monitor", None) is None:
+        raise ValueError("known monitor role hashes require a reserved monitor subset")
+    result = {}
+    for role in ("train", "val", "monitor"):
+        source_keys = dataset_source_keys(getattr(bundle, role))
+        payload = json.dumps(source_keys, ensure_ascii=False, separators=(",", ":"), default=str)
+        result[role] = hashlib.sha256(payload.encode("utf-8")).hexdigest().upper()
+    return result
 
 
 def build_known_only_student_bundle(args):
@@ -4062,13 +4279,20 @@ def build_known_only_student_bundle(args):
         known_to_index[int(train_full.base.targets[source_index])]
         for source_index in train_full.allowed_indices
     ]
-    stratification_labels = known_labels if args.known_split_mode == "stratified" else None
-    train_indices, validation_indices = split_known_indices(
-        len(train_full), val_ratio=0.1, seed=args.seed, labels=stratification_labels
-    )
+    monitor_indices = None
+    if getattr(args, "known_monitor_split", False):
+        train_indices, validation_indices, monitor_indices = (
+            split_known_train_selection_monitor_indices(known_labels, seed=args.seed)
+        )
+    else:
+        stratification_labels = known_labels if args.known_split_mode == "stratified" else None
+        train_indices, validation_indices = split_known_indices(
+            len(train_full), val_ratio=0.1, seed=args.seed, labels=stratification_labels
+        )
     return SimpleNamespace(
         train=Subset(train_full, train_indices),
         val=Subset(validation_full, validation_indices),
+        monitor=(Subset(validation_full, monitor_indices) if monitor_indices is not None else None),
         open_val=None,
         discovery_pool=None,
         known_classes=known_classes,
@@ -4168,6 +4392,8 @@ def validate_teacher_ema_configuration(args):
 def fit_teacher(args):
     if args.structure_feature_dim < 0:
         raise ValueError("--structure-feature-dim must be non-negative")
+    if not np.isfinite(args.encoder_lr_scale) or args.encoder_lr_scale < 0.0:
+        raise ValueError("--encoder-lr-scale must be finite and non-negative")
     if args.alpha_structure_supcon > 0.0 and args.structure_feature_dim <= 0:
         raise ValueError(
             "--alpha-structure-supcon requires --structure-feature-dim > 0"
@@ -4235,7 +4461,12 @@ def fit_teacher(args):
     if args.freeze_encoder:
         freeze_encoder_parameters(model)
         args.freeze_bn_stats = True
-    optim = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
+    optim = torch.optim.AdamW(
+        build_teacher_optimizer_groups(
+            model, base_lr=args.lr, encoder_lr_scale=args.encoder_lr_scale
+        ),
+        weight_decay=args.weight_decay,
+    )
     best_acc = -1.0
     best_state = None
     best_epoch = 0
@@ -4291,6 +4522,7 @@ def fit_teacher(args):
             mixup_torch_generator=mixup_torch_generator,
             ema_model=teacher_ema,
             ema_decay=args.teacher_ema_decay if teacher_ema is not None else 0.99,
+            audit_ce_encoder_gradient_first_batch=args.fail_on_collapsed_known_features,
         )
         stats["angular_weight"] = angular_weight
         val_stats = evaluate_classification(model, val_loader, device)
@@ -4319,6 +4551,7 @@ def fit_teacher(args):
                 "teacher_ema_decay": float(args.teacher_ema_decay),
             } if teacher_ema is not None else {}),
         })
+        enforce_known_representation_health(args, epoch + 1, geometry_stats, history, stats)
         print(f"[teacher][{epoch+1}/{args.epochs}] {stats} {val_stats} {geometry_stats}")
         if teacher_ema is not None:
             print(f"[teacher-ema][{epoch+1}/{args.epochs}] {ema_val_stats} {ema_geometry_stats}")
@@ -4349,6 +4582,8 @@ def fit_teacher(args):
         args.command,
         {
             **vars(args), "best_epoch": best_epoch, "best_val_known_acc": best_acc,
+            **({"known_monitor_role_source_key_sha256": known_only_role_source_hashes(bundle)}
+               if getattr(args, "known_monitor_split", False) else {}),
             **({"ema_best_epoch": ema_best_epoch, "ema_best_val_known_acc": ema_best_acc}
                if teacher_ema is not None else {}),
         },
@@ -4809,7 +5044,10 @@ def fit_student(args):
                 "for feature losses on a mixed pool."
             )
         discovery_loader = build_loader(
-            TwoViewDataset(bundle.discovery_pool, include_metadata=True),
+            TwoViewDataset(
+                bundle.discovery_pool,
+                include_metadata=args.allow_discovery_label_diagnostics,
+            ),
             args.discovery_batch_size or args.batch_size,
             True,
             args.num_workers,
@@ -5404,6 +5642,8 @@ def fit_student(args):
             kd_quality_power=args.kd_quality_power,
             kd_quality_weight_mode=args.kd_quality_weight_mode,
             audit_loss_gradients=args.audit_loss_gradients,
+            audit_ce_encoder_gradient_first_batch=args.fail_on_collapsed_known_features,
+            allow_discovery_label_diagnostics=args.allow_discovery_label_diagnostics,
             rejection_gradient_conflict_mode=args.rejection_gradient_conflict_mode,
             discovery_loader=discovery_loader,
             alpha_discovery=args.alpha_discovery,
@@ -5692,6 +5932,7 @@ def fit_student(args):
                 else None
             ),
         })
+        enforce_known_representation_health(args, epoch + 1, geometry_stats, history, stats)
         print(
             f"[student][{epoch+1}/{args.epochs}] {stats} {val_stats} "
             f"{geometry_stats} checkpoint_selection={selection_score:.6f}"
@@ -5704,6 +5945,9 @@ def fit_student(args):
                 extra={
                     "known_classes": list(bundle.known_classes),
                     "novel_classes": list(bundle.novel_classes),
+                    "training_provenance": student_checkpoint_training_provenance(
+                        args, len(bundle.known_classes)
+                    ),
                     "epoch": epoch + 1,
                     "joint_novel_head": novel_head.state_dict() if novel_head is not None else None,
                     "reciprocal_points": (
@@ -5760,6 +6004,8 @@ def fit_student(args):
             **vars(args),
             "best_epoch": best_epoch,
             "best_val_known_acc": best_acc,
+            **({"known_monitor_role_source_key_sha256": known_only_role_source_hashes(bundle)}
+               if getattr(args, "known_monitor_split", False) else {}),
             "best_checkpoint_selection_score": best_selection_score,
             "best_open_checkpoint_stats": best_open_checkpoint_stats,
             "prototype_init_stats": prototype_init_stats,
@@ -5802,6 +6048,9 @@ def fit_student(args):
         extra={
             "known_classes": list(bundle.known_classes),
             "novel_classes": list(bundle.novel_classes),
+            "training_provenance": student_checkpoint_training_provenance(
+                args, len(bundle.known_classes)
+            ),
             "prototypes": prototypes,
             "gaussian_stats": gaussian_stats,
             "joint_novel_head": novel_head.state_dict() if novel_head is not None else None,
@@ -5825,7 +6074,28 @@ def fit_student(args):
 
 def discover(args):
     validate_rejector_configuration(args)
+    validate_k_free_auto_k_inputs(
+        args.cluster_k,
+        args.score_mode,
+        args.cluster_feature,
+        external_novel_head=bool(args.novel_head_ckpt),
+        auto_calibrate_score=args.auto_calibrate_score,
+    )
     set_seed(args.seed)
+    ckpt_path = resolve_input_checkpoint(args.student_ckpt, args.work_dir, "student.pt")
+    source_training_config = None
+    source_config_path = Path(ckpt_path).parent / "train_student_config.json"
+    if source_config_path.is_file():
+        source_training_config = load_json(source_config_path)
+    elif (Path(ckpt_path).parent / "config.json").is_file():
+        fallback_config = load_json(Path(ckpt_path).parent / "config.json")
+        if fallback_config.get("command") == "train_student":
+            source_training_config = fallback_config
+    checkpoint_metadata = torch.load(ckpt_path, map_location="cpu")
+    auto_k_provenance = validate_auto_k_checkpoint_provenance(
+        args.cluster_k, checkpoint_metadata, training_config=source_training_config
+    )
+    del checkpoint_metadata
     bundle = build_bundle_from_args(args)
     known_class_coarse_ids = None
     if args.score_mode in {"hierarchical_entropy", "normalized_hierarchical_entropy"}:
@@ -5886,7 +6156,6 @@ def discover(args):
         independent_rejection_input_norm=args.independent_rejection_input_norm,
         structure_feature_dim=args.structure_feature_dim,
     ).to(device)
-    ckpt_path = resolve_input_checkpoint(args.student_ckpt, args.work_dir, "student.pt")
     ckpt = load_checkpoint(
         model,
         ckpt_path,
@@ -6809,7 +7078,7 @@ def discover(args):
     result, scores_test, pred_known, detail = run_discovery(
         outputs_test,
         threshold,
-        args.num_novel,
+        args.num_novel if args.cluster_k == "oracle" else None,
         prototypes=proto,
         score_mode=selected_score_mode,
         normalization=score_normalization,
@@ -6852,11 +7121,91 @@ def discover(args):
             policy_report.get("known_accept_rate", float("nan"))
         )
     run_dir = ensure_dir(args.work_dir)
+    discovery_source_indices = np.arange(len(scores_test), dtype=np.int64)
+    if args.save_candidate_pool:
+        source_keys = dataset_source_keys(bundle.test)
+        if len(source_keys) != len(scores_test):
+            raise RuntimeError(
+                "candidate-pool source identities do not align with discovery outputs: "
+                f"{len(source_keys)} keys for {len(scores_test)} samples"
+            )
+        source_key_payload = json.dumps(
+            source_keys, ensure_ascii=False, separators=(",", ":"), default=str
+        ).encode("utf-8")
+        source_identity_sha256 = hashlib.sha256(source_key_payload).hexdigest()
+        checkpoint_path = Path(ckpt_path)
+        if not checkpoint_path.is_file():
+            raise FileNotFoundError(
+                "cannot export candidate-pool provenance; checkpoint is missing: "
+                f"{checkpoint_path}"
+            )
+        checkpoint_digest = hashlib.sha256(checkpoint_path.read_bytes()).hexdigest()
+        candidate_pool_arrays = build_frozen_candidate_pool_arrays(
+            outputs_test,
+            source_index=discovery_source_indices,
+            risk_score=scores_test,
+            detector_candidate_mask=~np.asarray(pred_known, dtype=bool),
+            cluster_candidate_mode=args.cluster_candidate_mode,
+            candidate_purify=args.candidate_purify,
+            candidate_keep_ratio=args.candidate_keep_ratio,
+        )
+        candidate_pool_metadata = write_frozen_candidate_pool(
+            run_dir / "candidate_pool.npz",
+            candidate_pool_arrays,
+            {
+                "dataset": str(args.dataset),
+                "split": str(args.split_path or "unspecified"),
+                "seed": int(args.seed),
+                "checkpoint_sha256": checkpoint_digest,
+                "source_identity_sha256": source_identity_sha256,
+                "source_identity_kind": "dataset_source_keys(bundle.test)",
+                "source_identity_cross_run_stable": all(
+                    bool(key) and key[0] != "dataset_object" for key in source_keys
+                ),
+                "source_identity_scope": (
+                    "stable only with the same dataset root and source ordering; "
+                    "generic dataset-object identities are process-local"
+                ),
+                "selection_config": {
+                    "score_mode": selected_score_mode,
+                    "threshold_policy": args.threshold_policy,
+                    "cluster_candidate_mode": args.cluster_candidate_mode,
+                    "candidate_purify": args.candidate_purify,
+                    "candidate_keep_ratio": float(args.candidate_keep_ratio),
+                    "threshold": (
+                        np.asarray(threshold).tolist()
+                        if np.asarray(threshold).ndim > 0
+                        else float(threshold)
+                    ),
+                },
+                "feature_config": {
+                    "classification_feature": "outputs_test.features",
+                    "projection_feature": "outputs_test.projections",
+                    "cluster_feature": args.cluster_feature,
+                    "backbone": args.student_backbone or args.backbone,
+                    "image_size": int(args.image_size),
+                    "transform_profile": args.transform_profile,
+                },
+                "export_scope": (
+                    "bundle.test evaluation pool; not an independently acquired fresh split"
+                ),
+            },
+        )
+        result["frozen_candidate_pool"] = frozen_candidate_pool_report_summary(
+            candidate_pool_arrays, candidate_pool_metadata
+        )
+        print(
+            "saved label-free frozen candidate pool: "
+            f"{run_dir / 'candidate_pool.npz'} "
+            f"(n={candidate_pool_metadata['sample_count']}, "
+            f"source_identity_sha256={source_identity_sha256})"
+        )
     save_command_config(
         run_dir,
         args.command,
         {
             **vars(args),
+            "auto_k_checkpoint_provenance": auto_k_provenance,
             "discovery_pool_semantics": (
                 (
                     "matched_oracle_filtered_novel_only; known samples are held out "
@@ -6903,6 +7252,7 @@ def discover(args):
     )
     if rejector_artifact is not None:
         calibration_report["feature_rejector_artifact"] = rejector_artifact
+    result["auto_k_checkpoint_provenance"] = auto_k_provenance
     save_json(run_dir / "discovery_report.json", result)
     if args.save_calibration_scores:
         calibration_scores = np.asarray(scores_val, dtype=np.float64).reshape(-1)
@@ -7020,6 +7370,7 @@ def discover(args):
         }
     save_json(run_dir / "calibration_report.json", calibration_report)
     save_json(run_dir / "discovery_detail.json", {
+        "source_index": discovery_source_indices.tolist(),
         "score_mode": detail["score_mode"],
         "score": detail["score"].tolist(),
         "raw_score": detail.get("raw_score", detail["score"]).tolist(),

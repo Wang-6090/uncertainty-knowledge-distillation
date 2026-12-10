@@ -1,5 +1,66 @@
 # 基于不确定性知识蒸馏的新类发现方法
 
+## 2026-12-07：CPF 上游数据角色/采样/恢复语义审计与真实双视图合成单步复核
+
+本阶段的目的，是确认 CPF-GCD 原型是否已达到“可以安全进入真实数据实验”的程度；只读检查固定上游提交 `e2e54c0677584483f6039bc9ac32ddd6b7d0211e` 的 CIFAR loader、采样器和训练保存路径，并在纯合成图片上验证此前新增的真实上游双视图变换是否能与 DINO/CPF/objective/SGD 串通。未读取 CIFAR、未产生 split、未启动正式训练，也未修改默认训练器。
+
+上游实现审计发现：官方 CIFAR-100 配方是固定 80/20 类别划分，`prop_train_labels=0.5` 形成 20k known-labeled、20k known-unlabeled、10k novel-unlabeled；`subsample_instances()` 将 NumPy seed 重置为 0，因此传入 seed 不控制该 labeled 子集；代码计算的 per-class known validation 在 `split_train_val=False` 时被丢弃。WeightedRandomSampler 以 replacement 从 labeled/unlabeled 两个来源抽样并给予总质量近似各 50%，默认每 epoch 抽 50k 再 drop 不完整 batch；这不是 unique-example 均匀遍历。训练循环每 epoch 读取并记录 mixed unlabeled train 的真标签 all/old/new accuracy，虽然展示的代码没有用它选 checkpoint，但不符合本地 sealed-label 协议，不能直接移植。checkpoint 每轮覆盖为 `{model, optimizer, epoch}`；没有保存 scheduler、AMP scaler、RNG、sampler generator、配置，也无 resume 分支，无法精确恢复。
+
+因此，严格复现上游 protocol 与本地 sealed-label confirmatory study 是两种不同目标。未来本地 runner 需隐藏 unlabeled 标签，声明 sampling/batch-role policy，定义 known-only monitor/selection，完整保存与恢复训练状态，锁定 fresh split 和独立评估来源；这些不是本次已实现功能。本阶段只得到“真实 transform + optimizer smoke-test 通过”，不能声称完成 CPF 训练资格门。
+
+重新运行 `python -m pytest tests/test_cpf_views.py tests/test_cpf_vit_adapter.py tests/test_compositional_primitive_field.py -q`：`27 passed`。随后用固定哈希校验通过的缓存 DINOv1 checkpoint，在 CUDA、underlying synthetic batch=2（拼接后 4 views）上跑单步：两视图输入 `[4,3,224,224]`，global feature `[4,768]`、projection `[4,256]`、logits `[4,100]`；loss `5.2537`，41,222,915 个 trainable params，55 个 optimizer-state tensors，forward/backward/SGD 状态有限且 watched 参数确实更新；峰值 allocated/reserved `1,007,772,672 / 1,124,073,472` bytes。日志仅用于验证程序链路，随机初始化 CPF 的控制差异不是方法效果。PyTorch `weight_norm` deprecation warning 非致命。
+
+再对 synthetic underlying batch `4/8/16/32/64` 各做一次同配置单步探测，拼接后视图数为 `8/16/32/64/128`，五次均 finite。峰值 allocated/reserved 依次为 `0.943/1.031`、`0.953/1.170`、`1.204/1.396`、`1.884/2.113`、`3.258/3.682 GiB`。官方 batch=128 未运行：当时 8-GiB RTX 4060 Laptop 当前可用约 6.8 GiB，已有 batch64 保留显存约 3.68 GiB，考虑运行时工作区和桌面占用，不能在未锁正式预算前有根据地赌能否容纳完整 batch128。该说明仅是未尝试的资源风险判断，不是 batch128 OOM 结论或运行能力声明；不以 accumulation 代替，因为会改变对比损失的负样本组成。各 batch 的精确值与限制见 CPF protocol 的 synthetic batch-size probe 小节。
+
+完整限制、采样计算、数据角色 caveat 和后续 gate 见 [`cpf_vit_paired_feasibility_protocol_draft_20261206.md`](docs/team_a_representation/cpf_vit_paired_feasibility_protocol_draft_20261206.md) 的 2026-12-07 审计节。本地工作区原本有大量未提交工作，本次继续保留且未暂存、提交或推送。
+
+## 2026-12-06：CE encoder 学习率稳定性审计设计草案
+
+seed 2198 的 Born-Again 筛查因 G0 和 G1-CE 的 ResNet-18 表征塌缩而失效；两者默认
+encoder LR scale 为 `1.0`，此前成功的 seed 2197 known-only ResNet-18 student 使用
+`0.1`。该跨 split 对照只能产生优化器假设，不能作因果结论。下一步先讨论一项独立的
+CE-only 工程稳定性审计：在新 semantic-hard split 上配对检查 teacher/student 两个训练
+入口的 encoder scale `1.0` 与 `0.1`，其它配方固定，且不训练 KD、不访问 unknown/test。
+
+实现核查时发现 `--encoder-lr-scale` 同时注册在 `add_common` 与 `train_teacher` 子命令，
+导致 argparse 参数冲突，所有训练命令均无法解析。已移除重复子命令定义，改为让共享参数
+同时控制 teacher/student encoder 组；默认仍为历史 `1.0`、head LR 不变。增加 CLI 参数测试。
+随后加入 known-selection raw feature norm、跨样本标准差/有限性指标与 opt-in 的 teacher/student
+epoch-wise fail-fast；一旦特征非有限或塌缩，将保存配置与已完成历史并中止，失败记录存在时拒绝覆盖。
+现在 teacher/student 均在 opt-in guard 下记录首批 CE encoder 梯度，并要求其有限且非零；此诊断通过
+`autograd.grad` 计算，不写入 `.grad`、不改变正常 backward/update。raw feature norm / 跨样本标准差任一
+不高于 `1e-8` 或出现非有限值也会在当 epoch 保存失败记录并停止；该数值门是全零/常量特征 detector，
+不等同性能门槛。专项 guard+optimizer 测试 `18 passed`，加完整 core behaviors 后共 `356 passed`
+（1 个已有 PyTorch scalar-conversion warning）；编译和 diff 检查通过。
+
+仅形成设计草案 [`ce_encoder_lr_stability_audit_design_20261206.md`](docs/team_a_representation/ce_encoder_lr_stability_audit_design_20261206.md)。
+首轮注册设计、`1e-8` collapse cutoff 的外部/独立审查与 dry-run 角色检查尚未完成，
+因此草案不构成注册或训练授权；未生成 fresh split，也未加载/训练模型。此阶段未单独提交或推送，以免把同一
+工作区里其他未审阅的 12/6 修改混入提交。
+
+## 2026-12-06：Born-Again 同构学生传递筛查被训练表征塌缩否决
+
+按预注册协议在 semantic-hard seed 2198 上进行了 known-only G0 CE 教师与 G1-CE 对照训练。
+训练流程虽完成 G0、G1-CE，但审计后判定本轮**无效，不得作为方法结果引用**：两者选择集每轮准确率都
+停留在 `1/60 = 0.0166667`；G1-CE 的 CE encoder 梯度范数第 2–4 轮为零。只读检查平衡选择样本时，
+G0 和 G1-CE 的最终 encoder 特征均逐样本严格为零，logits 只剩分类器 bias，确认是表征塌缩而非普通的
+低分波动。数据批次图像张量非恒定，已知标签映射为 `[0,59]`，角色数量正确。初审把 `proto/center/
+supcon/unc` 的**原始分量 meter**误当成有效辅助损失；复核发现训练循环会在系数为零时仍报告原始值，
+保存配置中 G0/G1-CE 所有辅助 `alpha_*` 均为零，因此不能据原始 meter 断言辅助目标参与优化。
+
+识别异常后中断 G1-KD（未完成），不读取 sealed monitor，不以 seed 2198 修复重跑，也不开展下一代训练。
+所有 split、G0/G1-CE checkpoint 与历史、G1-KD 部分输出均保留，仅作失败证据。下一次尝试须单独预注册
+fresh split，并在全量训练前加入早期 smoke gate：检查 encoder 最终特征非零、CE encoder 梯度非零及
+选择集表现脱离 `1/60`；门失败即停止且不启封 monitor。详情见
+[`born_again_ce_student_teacher_protocol_20261206_s2198.md`](docs/team_a_representation/born_again_ce_student_teacher_protocol_20261206_s2198.md)。
+
+进一步对照 seed 2197 的 known-only ResNet-18 学生配置与选择历史：其输入/优化器主体设置接近，`encoder_lr_scale=0.1`，
+四轮 selection accuracy 为 `0.587/0.660/0.669/0.710`；本次 G1 未覆盖该字段，实际沿用默认 `1.0`，即 encoder 学习率
+高 10 倍。这提供了 G1 collapse 的可疑解释，但尚非因果验证；G0 教师使用独立的统一 AdamW `lr=0.001`，不能直接套用该推断。
+因此下一次 fresh 注册必须明示 G0/G1 各自的优化器分组及 encoder LR，并加早期表征健康门。本轮不复用 seed 2198 训练做验证。
+进一步在同一已知选择样本上逐层追踪 G0：layer-4 输入与第一个 BasicBlock 输出仍非零，第二个 BasicBlock 的 post-add/ReLU 输出首次变为全零；具体参数更新机制尚未确认。G1-KD 中断前没有保存 epoch 级训练诊断。
+末块分解显示，G0 BN2 后 residual branch 从预训练时均值 `+0.518` 变成 `-2.996` 且所有坐标都为负；其冻结 running-var 均值为 `0.0127`。末块 conv2 权重相对预训练权重变化范数为 `0.454`，layer-4 整体更新范数约为初值 `0.245`；G1-CE 数值近似（`0.454/0.244`）。这支持“全量 encoder 更新过大与冻结 BN 统计共同造成坍塌”的机制假设，但仍需独立 fresh 实验才能作因果确认；当前 split 禁止复用验证。
+
 ## 2026-12-05：SPRKD 弱教师候选证据与 Team A 适配筛查
 
 针对 EMA 只带来少量 top-1 修正、未改善整体 teacher rank 的结果，检索并核对了
@@ -10346,3 +10407,379 @@ WXY 已有阈值稳定性、候选污染、类别组成与汇总审计，B 的�
 B/C 的结论和协议设计要点，待 B 配置溯源、C 导出接口补齐、并与现有 WXY API 做 fixture
 对比测试后再考虑移植。未训练、未合并、未提交或推送。详见
 [`docs/team_bc_branch_review_20261205.md`](docs/team_bc_branch_review_20261205.md)。
+
+### 2026-12-05：fresh split-matched EMA teacher 输入（seed 2195）
+
+为补齐 Team A 缺少 fresh split–teacher 配对输入，先登记并按已通过的 seed 2188/2189 配方
+在 semantic-hard CIFAR-100 seed 2195 上训练 15-epoch known-only ResNet-34 teacher，EMA decay
+固定为 0.99；其余设置保持 CIFAR transform、64 输入尺寸、batch 64、AdamW `0.001/0.0001`、
+`alpha_unc=0.1`、paired loader RNG。新 split 与此前 141 个 semantic-hard split 的已知类集合
+均不重复，split SHA-256 为
+`B73B9A7E78BF1E1CD9841C4F7CF97361592945B73FCAAB82FAD83593CAE80700`。训练数据构造器只生成
+27,000 known-train / 3,000 known-validation 样本；unknown/test/discovery 数据集未构造、未迭代。
+
+全部 15 epoch 完成，online/EMA 最佳 epoch 分别为 15/13。已知验证集只读审计结果 online→EMA：
+accuracy `61.60%→65.63%`（`+4.03 pp`），NLL `1.8664→1.4858`（`−0.3806`），normalized
+within-class cosine distance `0.21478→0.19563`（`−0.01915`），between/total scatter
+`0.37249→0.40914`（`+0.03665`）；四项预登记门槛全部通过。由此 EMA checkpoint 成为同一
+seed-2195 split 上后续 paired CE-only/standard-KD student-transfer 试验的合格输入；本轮未训练
+学生，也没有发现/测试集指标，不能声称 KD 迁移或新类发现收益。协议、来源 hash 与限制见
+[`teacher_ema_seed2195_fresh_input_protocol_20261205.md`](docs/team_a_representation/teacher_ema_seed2195_fresh_input_protocol_20261205.md)。
+
+### 2026-12-05：seed 2195 EMA teacher 学生迁移筛查
+
+按预登记协议完成 CE-only、standard-KD + online teacher、standard-KD + EMA
+teacher 三臂，每臂 4 epoch；训练只使用 27,000 known-train rows，最终比较
+使用同一组 3,000 known-validation rows。零 teacher-fit calls，未构造或迭代
+unknown/test。准确率/NLL/within-class cosine distance/between-total scatter：
+CE `71.03% / 0.9754 / 0.22879 / 0.45097`；online-KD
+`69.27% / 1.1365 / 0.22955 / 0.43659`；EMA-KD
+`70.20% / 1.0554 / 0.22205 / 0.45294`。EMA-KD 相对 online-KD 为
+`+0.93 pp` accuracy、`−0.0811` NLL、`−0.00750` within 距离及 `+0.01635`
+scatter；accuracy 未达到预注册 `+1 pp`，故 transfer screen 不通过。相对
+CE-only accuracy 差 `−0.83 pp` 在容忍范围内，但 NLL 增加 `+0.0800`，超过
+`+0.05` gate，因此 downstream registration eligibility 也不通过。两个 KD
+臂均四 epoch 验证到正 KD loss、KD 梯度与分类器更新，机制审计通过。结论仅限
+单 split、4-epoch known-only 筛查：EMA-KD 相对 online KD 的 NLL/几何较好但
+accuracy 未达优势门；相对 CE 的 NLL 退化阻止晋级。按停止规则，不在此 split
+调参/重跑，不进入 discovery，也不声称新类收益。协议及门槛详见
+[`ema_teacher_student_transfer_seed2195_protocol_20261205.md`](docs/team_a_representation/ema_teacher_student_transfer_seed2195_protocol_20261205.md)，
+机器报告（gitignored）为 `analysis/team_a_ema_teacher_student_transfer_20261205_s2195.json`，
+SHA-256 `578F8B75CCBEBA64FF10D16815CBAC7B72D25454EC357B035F0FE36470753FD9`。
+
+### 2026-12-05：online/EMA 固定 logits 集成只读审计
+
+为检查 online 与 EMA teacher 的不同错误是否可能通过固定 snapshot 集成互补，
+在 seed `2188/2189/2195` 各自已登记的 3,000 known-validation rows 上，只读比较
+online、EMA 与未校准的 `0.5 × online logits + 0.5 × EMA logits`。不训练、不调权，
+unknown/test 未构造或迭代。50/50 集成在三 split 均优于 online 的准确率/NLL；相对
+EMA 则只有 seed `2189` 与 `2195` 同时改善准确率和 NLL。seed `2188` 相对 EMA
+准确率下降 `0.83 pp`、NLL 增加 `0.0307`，top-5 的方向也不一致。三个验证集都曾用于
+checkpoint 选择，因此只是回顾性探索；信号有互补但对 EMA 的收益不稳定，不足以批准
+在这些 split 上训练学生或声称集成有效。按协议停止此 ensemble 分支，不扫描集成权重；
+如未来重开，须另行预注册并使用独立 fresh split/teacher。协议与限制见
+[`online_ema_logit_ensemble_audit_protocol_20261205.md`](docs/team_a_representation/online_ema_logit_ensemble_audit_protocol_20261205.md)，
+runner 为 `scripts/audit_online_ema_logit_ensemble.py`，专项测试 `3 passed`。机器报告
+（gitignored）：seed 2188 SHA-256 `2B4105468B8C642C044C7D9E9A87151363CA3EC7DF9BF34F8BE96B6EBDB61047`；
+seed 2189 `3A41BCD315BAAD35EE8960947C11D05F9FE732463A0690A954400A99657022D8`；
+seed 2195 `73CEA678D812A02E655D65CF42D8C8C1F45EFDDE5C64E27A4B18BD831A9FEBD1`。
+
+### 2026-12-05：Team C 冻结候选池接口审计
+
+核对 WXY 候选池审计脚本、数据源索引接口及 `origin/qiyuhan` 冻结池消费者。WXY
+已有 label-free selector mask 导出及分类/投影特征计算，但现有 audit extractor
+同时持有真实标签并生成回顾性 purity/recall；不能将完整输出直接当作冻结 NPZ。
+C 分支消费者需要六个无标签数组和 schema-v2 哈希 metadata；其协议所需的
+`train.py discover --save-candidate-pool` exporter 与匹配的冻结 NPZ/metadata 在
+reviewed branch 不存在。因此当前仅能复用设计原则与本地候选选择能力，不能声称
+端到端复现 C 的三 seed 数字。source identity 应基于 `dataset_source_keys` 的稳定
+语义，而非可能跨数据视图碰撞的局部位置。未启动训练/聚类、未调整阈值，未移植
+C 代码；未修改 `train.py`。接口审计和最小安全 exporter 要求记录于
+[`frozen_candidate_pool_interface_audit_20261205.md`](docs/team_bc_branch_review/frozen_candidate_pool_interface_audit_20261205.md)。
+
+### 2026-12-06：EMA-KD 相对 CE 的已知验证 NLL 归因（只读）
+
+针对 seed 2195/2196 EMA-KD 学生相对 CE-only 均未通过 NLL 非劣门，复用已保存的两臂 student checkpoint，在相同的 3,000 条 known-validation 样本上作 fixed 15-bin ECE、Brier、置信度及成对错误转移审计。没有训练、checkpoint 选择、温度拟合或 unknown/test/discovery 数据构造/访问。需要特别注明：known-validation 曾参与 checkpoint 选择，因此是回顾性诊断而非独立确认。
+
+重复信号：seed 2195/2196 EMA-KD 相对 CE 的 NLL 分别 `+0.0800/+0.0941`、ECE `+0.0286/+0.0305`、Brier `+0.0178/+0.0089`；平均 top-1 confidence 增加 `+0.0238/+0.0335`，平均预测熵下降 `−0.0977/−0.1281`。成对转移中，EMA-KD 修复 CE 错误分别 204/232 条，但将 CE 正确变错 229/224 条；两模型皆错的 665/662 条上 EMA-KD confidence 更高（`0.5701→0.6189`、`0.5827→0.6456`），NLL 代价抵消了纠错收益。四组加权 NLL 差精确还原总体差。它提示当前 student logits 更尖锐且残留/新生错误惩罚较重，但不证明唯一因果机制，也不授权后验校准或当前 split 调参。
+
+实现 `scripts/audit_ema_kd_ce_calibration.py` 与专项测试 `tests/test_ema_kd_ce_calibration_audit.py`；测试 `2 passed`，和冻结池/集成专项测试合跑 `14 passed`，Python 编译与 `git diff --check` 通过。机器报告（gitignored）SHA-256 `877D6E5E33BD528DB4C2D9006C56DE69CA6C54C222D75A9F29959478D9A612DE`。完整指标、分组贡献及停止边界见 [`ema_kd_ce_calibration_error_attribution_20261206.md`](docs/team_a_representation/ema_kd_ce_calibration_error_attribution_20261206.md)。未提交或推送。
+
+补充读取 2195/2196 六条学生训练历史：4 个 epoch 均仅有 `known_acc`，未记录逐 epoch NLL/ECE，因此本次无法判断概率质量差异是否与按准确率选点有关。新注册实验如继续，应将独立于 checkpoint-selection 的 known-only 子集上的 NLL/Brier/ECE 作为纯监控端点保存，不能回头用现有验证集调参。
+
+### 2026-12-05：EMA teacher-to-student independent replication 注册（seed 2196）
+
+seed 2195 的 EMA→学生迁移筛查未达到预登记门槛；按其停止规则，不在该 split 调参或重跑。
+为判断结果是否 split-specific，另行预登记一个 semantic-hard CIFAR-100 seed 2196 的固定配方
+复核，先训练 15 epoch known-only ResNet-34 EMA teacher；只有 teacher 四项质量门槛全部通过，
+才按预先固定的三臂 CE-only / online-KD / EMA-KD、4 epoch 学生筛查条件运行。学生阶段仍须
+同时检查 EMA-vs-online 优势门及 EMA-vs-CE 非劣门；任何门失败即停止，不做未知类/测试集或
+discovery 评估，不扫描权重。完整问题、输入、门槛、停止条件和输出路径见
+[`ema_teacher_transfer_independent_replication_seed2196_protocol_20261205.md`](docs/team_a_representation/ema_teacher_transfer_independent_replication_seed2196_protocol_20261205.md)。
+
+seed 2196 semantic-hard split SHA-256：
+`E53D330F0D29F4BAD7C77D1F9E0009D4F21365998AE711CFFA754AAB5C1C216D`；60/40 类列表不交叉，
+每个 coarse superclass 为 3 known/2 novel，且和此前 142 个 semantic-hard split 的 known 集合
+均不同。训练代码实际 known-only bundle 构造结果为 27,000 train / 3,000 validation，两个
+dataset 均 `include_unknown=false`。CIFAR-100 数据、CUDA 和预训练缓存均已核实；ResNet-34
+ImageNet weights SHA-256 为
+`B627A593BCBE140C234610266FE4F8AE95EA42FC881D091C9B6052E6B1D0590F`。运行目录和 audit 输出
+启动前不存在。运行环境 Python 3.11.7 / torch 2.14.0+cu126 / torchvision 0.29.0+cu126；
+NVIDIA GeForce RTX 4060 Laptop GPU。本实验未提交或推送。
+
+按协议完成 seed 2196 teacher 15 epoch；online/EMA 最佳 epoch 为 13/14。只读 known-only 审计的
+online→EMA accuracy `59.80%→65.80%`，NLL `1.8951→1.5519`，normalized within-class cosine
+distance 增加 `0.00162`，between/total scatter 增加 `0.01263`，四项 gate 全通过。机器报告
+SHA-256 `2A5594C9125E77D93FCD1A61C2E14116FF7E2F0CBF599EF2495E1F6D1FE2244D`，明确无 unknown/test
+构造或迭代，尚未训练学生。故按预注册条件进入学生筛查。
+
+三臂 dry-run 核实 27,000/3,000 known-only rows、每 epoch 422 batches、4 epochs、零 teacher-fit
+calls、无 unknown/test 数据集构造，且各输出路径全新。CE-only、online-KD、EMA-KD 均完整训练
+四 epoch，已知验证集选择 checkpoint。结果 accuracy/NLL/within-distance/scatter：CE
+`70.20% / 1.0367 / 0.22968 / 0.43467`，online-KD
+`68.37% / 1.1631 / 0.22137 / 0.43766`，EMA-KD
+`70.47% / 1.1307 / 0.22072 / 0.43967`。EMA-KD 相对 online-KD 的 accuracy `+2.10 pp`、
+NLL `−0.0324`、within `−0.00066`、scatter `+0.00201`，transfer screen 四门通过；相对 CE-only
+accuracy `+0.27 pp`、NLL `+0.0941`、within `−0.00896`、scatter `+0.00500`。NLL 超过预登记
+`+0.05` 非劣界，因此尽管 online 对比 screen 通过，downstream registration eligibility 为
+false。按停止规则，2196 不调参、不重跑、不进入 discovery/unknown/test 评估。此独立 split
+复现了 EMA-KD 相对 online-KD 的优势，但未通过相对 CE-only 的 NLL 非劣门，仍不能宣称新类发现
+收益。机器报告 SHA-256
+`54BA46F8E8AC616FEA72481716BF509972DF3F1A8AB9482E2E0CFA996E04C2FD`；详细协议和结果见
+[`ema_teacher_transfer_independent_replication_seed2196_protocol_20261205.md`](docs/team_a_representation/ema_teacher_transfer_independent_replication_seed2196_protocol_20261205.md)。
+后续检查发现 `--skip-clustering` 会令旧版 `discovery_report.json` 的
+`candidate_purification` 计数保持为 0，即使 opt-in exporter 已生成非空冻结池。已增加独立的
+label-free `frozen_candidate_pool` 报告摘要，记录导出样本/候选数与 source/artifact 哈希；
+没有回写本次旧输出。回归专项测试 `9 passed`，Python 编译和 `git diff --check` 通过。
+后续兼容性审计静态核对了 `origin/qiyuhan` 消费端，并用临时合成 NPZ 实际调用该分支 `load_pool` 及聚类 `main`：六数组 schema-v2 加载成功，合成 K=2 聚类写出 assignment/report，报告确认选 K/聚类未使用 test labels。消费者至少需要两个 candidate 才能聚类。source identity hash 依赖按序 source keys；CIFAR/ImageFolder 的路径语义只在相同 root 和排序下跨运行稳定，generic dataset 对象身份是进程局部。若跳过正式聚类，导出仍可物化供后续分析的 mask，但不表示该次运行实际聚类了该集合。
+随后补入 feature-rejector ranking 与 uncertainty-weighted candidate 的合成覆盖：确认 ranking 保留 detector 候选数、weighted mode 保留 mask 且只改权重；专项测试现为 `8 passed`，编译和 diff whitespace 检查通过。
+
+继续审计发现 Team C 的 retrospective evaluator 通过 `source_index` 把冻结池 assignments join 到 `discovery_detail.json`；本地 detail 原先缺少该字段。现让 exporter 与 detail 共用 0..N-1 池内行号，并将 source keys 的顺序哈希保存在无标签 metadata。用临时合成池完整运行 C 分析器，先完成 K=2 聚类，再以 detail labels 做 retrospective join；source indices 对齐、candidate purity 计算成功，report 明确 `labels_loaded_after_clustering=true`，聚类前标签隔离字段为 false。专项测试 `8 passed`，编译和 whitespace 检查通过；没有真实评估数据和标签参与本次验证。
+另实现了独立的 `novel_discovery/frozen_candidate_pool.py` schema-v2 写入/读取校验 helper
+（不执行 selector 或特征推理），含标签字段拒绝、六数组精确白名单、对齐/唯一索引/有限值检查及
+artifact/array/source-index 哈希；合成专项测试 `5 passed`，模块编译与 `git diff --check` 通过。
+训练流程接线和真实 source-key 映射仍未实现，因此该 helper 不能单独构成 C 线端到端复现。
+
+同日后续阶段：完成 `train.py discover --save-candidate-pool` opt-in 接线。候选掩码从
+正式 discovery 的 `pred_known` 反转得到，复用相同的 `scores_test`、cluster candidate
+ranking、purification 与 weighting 函数；池内 `source_index` 明确为 0..N-1 行号，metadata
+另记按顺序序列化的 `dataset_source_keys(bundle.test)` 哈希、checkpoint SHA-256、阈值/候选
+配置及特征配置。NPZ 仍严格只写六个无标签数组。专项测试已增至 `6 passed`，`py_compile`
+和 `git diff --check` 通过。尚未执行真实模型推理导出或聚类；导出范围明确是当前
+`bundle.test` 评估池，不能当作新的 independent fresh split 或训练输入。更新审计文档见
+[`frozen_candidate_pool_interface_audit_20261205.md`](docs/team_bc_branch_review/frozen_candidate_pool_interface_audit_20261205.md)。
+
+### 2026-12-05：Team C 冻结池真实导出与消费端闭环
+
+为核实 fixture 之外的接口可运行性，复用既有 semantic-hard 60/40 seed 42/43 的 matched-pool
+checkpoint/config，固定 `feature_rejector`、known-validation global threshold（95% known
+coverage）、detector candidate、无净化；未重训、未改阈值。分别在全新目录对 10,000 条
+`bundle.test` 评估样本运行 opt-in exporter，schema-v2 六数组 NPZ、逐数组/artifact/source
+index 哈希校验通过；再只读执行 `origin/qiyuhan` 的消费者，assignment 数与 NPZ 候选数吻合，
+聚类标签隔离字段为 false，聚类结束后 retrospective join 字段为 true。
+
+固定 projection-PCA(32)+KMeans+K=40 后，seed42/43 候选数为 1059/1000，回顾性候选 purity
+为 0.6752/0.7320，unknown recall 为 0.1788/0.1830，unknown-only ACC/NMI/ARI 为
+0.2909/0.4957/0.1564 与 0.2787/0.4806/0.1490。相同冻结池按 silhouette auto-K(2..50)
+分别选 K=35/31，NMI 相对 K=40 下降、ARI 上升，方向不一致；两 seed 的 unknown recall
+仍约 18%，不能据此宣称聚类方案改善。此为接口闭环及候选瓶颈诊断，不是三 seed 确认实验；
+checkpoint、候选协议、评分阈值及评测池与 qiyuhan 已发布三 seed 结果不同，禁止直接横向
+比较。池源于既有 CIFAR test 评估集，不是 independent fresh split，也不满足 A 线新的
+teacher/fresh-split 输入。运行中发现 `--skip-clustering` 下 discovery 报告的
+`candidate_purification` 计数为 0，而实际 exporter NPZ 有候选；这是报告字段语义/可读性
+问题，真实数应以 NPZ `candidate.sum()` 和消费者的 `candidate_count` 为准，未篡改输出。
+聚类后类别召回诊断显示两 seed 的 40 个未知类均有候选，但 raw label 46/98/24/61 都重复处于
+约 4%–8% 的低召回区，40 类召回相关系数为 0.439；只记为探索线索，不据此作类别特定调参。
+详细协议、结果和边界见
+[`frozen_candidate_pool_interface_audit_20261205.md`](docs/team_bc_branch_review/frozen_candidate_pool_interface_audit_20261205.md)。
+
+### 2026-12-06：EMA-KD encoder 梯度相对量级只读审计
+
+复核 seed 2195/2196 六个学生训练配置与逐 epoch 历史，确认各臂共四个 epoch、温度 2，所有数值型
+`alpha_*` 除 KD 臂 `alpha_kd=1` 外均为 0；CE-only 的 `alpha_kd=0`，其单独记录的 raw KD 梯度不属于
+有效优化贡献。按训练代码的 encoder `autograd.grad` 诊断，两个 seed 中 EMA-KD 和 online-KD 的 raw KD
+encoder 梯度范数均在每个 epoch 大于 CE，CE-KD 梯度余弦均为正；EMA 臂相对 online 臂在两 seed 上
+都呈现更高的 KD/CE 范数比与更高的平均余弦。该结果排除了“KD encoder 梯度缺失/极小”这一狭义解释，
+但不是实际 AdamW 参数更新分解，不能解释或因果归因 NLL 回退。使用的训练历史和验证结果均来自已经
+按 known-validation accuracy 选点的既有 runs；本审计不重新评估验证数据、不调参、不重训、不进入
+unknown/test/discovery。没有发现可在旧 split 上继续的获准实验；若继续该问题，应预注册独立 split，
+并用不参与 checkpoint selection 的固定 known-only 子集记录每轮概率质量诊断。详细计算与边界见
+[`ema_kd_encoder_gradient_scale_audit_20261206.md`](docs/team_a_representation/ema_kd_encoder_gradient_scale_audit_20261206.md)。
+
+后续实现交叉核验补充：训练历史中的 `kd_weight_mean/std/ess_fraction` 来自通用诊断权重计算；虽然
+standard-KD 臂也记录了随教师不确定性变化的值，但 `pipeline.py` 的 standard KD 实际调用显式令
+`uncertainty_weighted=false`，这些权重没有乘入蒸馏损失或其梯度。故本次 raw KD 梯度审计不代表
+uncertainty-weighted KD。详细说明已补入审计文档。此次只读代码核验未训练、未评估新数据或修改模型。
+
+下一阶段设计审查：现有 known-only teacher/student bundles 只提供 27k train + 3k checkpoint-selection
+validation，transfer runner 假设完整 validation 用于按准确率选点，并禁止 calibration 保留集。直接复用
+该 validation 切 monitor 会造成选择/评估重叠，不能解决 NLL 结果的独立性问题。已记录独立 monitor 方案：
+按类 450/25/25 划分 27k train、1.5k selection、1.5k sealed monitor，共享数据角色并只评估最终选定
+checkpoint。结合已完成的三 split fixed-logit ensemble 回顾审计，下一试验设计保留 CE、online-KD、EMA-KD
+三臂；ensemble 对 EMA 的优势不稳定，按停止结论暂不纳入确认性复核。代码接口与 dry-run 尚未实现，因此
+未创建 seed 2197，也未开始训练。设计细节见
+[`ema_kd_independent_monitor_design_20261206.md`](docs/team_a_representation/ema_kd_independent_monitor_design_20261206.md)。
+
+### 2026-12-06：EMA-KD sealed-monitor seed 2197 预检
+
+完成前置实现与注册核对后，seed `2197` 通过 split/角色审计：语义难分协议 60/40 类、20 个 coarse superclass 各 3 known/2 novel；当前 144 个 semantic-hard split 中 known 集合无重复。已知训练图像固定为 27,000 train、1,500 selection、1,500 sealed monitor，角色 source-key hashes 与 teacher/student bundle 一致；monitor 不进入拟合、checkpoint selection 或校准。CIFAR-100 与 ResNet-34 预训练文件存在且其哈希匹配此前记录，RTX 4060 CUDA 可用，输出路径为空。
+
+`git diff --check`、脚本编译和 focused tests（54 passed）通过。代码复核另发现 transfer 报告的 `screen_pass` 仅合并前五个插入顺序 gate、可能漏掉主 EMA-vs-CE gate；已修正为全部注册门槛均满足才通过。训练命令与角色 hash 见 [`ema_kd_sealed_monitor_transfer_seed2197_protocol_20261206.md`](docs/team_a_representation/ema_kd_sealed_monitor_transfer_seed2197_protocol_20261206.md)。此时仅预检完成，尚无 seed-2197 模型训练结果。
+
+### 2026-12-06：EMA-KD sealed-monitor seed 2197 三臂筛查完成
+
+按已注册配方完成 15 epoch known-only EMA teacher 训练，以及 CE-only、online-teacher KD、EMA-teacher KD 各 4 epoch 学生训练；学生 selection-best epoch/accuracy 为 4/0.7100、3/0.6807、4/0.7040。三个学生冻结后才首次评估 sealed monitor；仅使用 1,500 条 known train 图像保留样本，未构造/遍历 unknown 或 test，未拟合教师/校准器。split、角色 hashes 与预检一致。报告 SHA-256 `BC6CE57A69A7D561EC083C9AF3455FADC6376E7D9032F182E29F3A97DD511D70`。
+
+Monitor accuracy/NLL/Brier/ECE：CE `72.00% / 0.95766 / 0.39696 / 0.06380`，online-KD `69.00% / 1.10580 / 0.42496 / 0.08793`，EMA-KD `70.13% / 1.04517 / 0.41050 / 0.04954`。EMA-KD 相对 online-KD 为 `+1.133 pp` accuracy、`-0.06063` NLL，online 比较四项 gate 全过；相对 CE-only 则为 `-1.867 pp` accuracy、`+0.08751` NLL，分别违反注册的最多 `1 pp` accuracy drop 与 `+0.05` NLL 非劣界，虽然两项几何 gate 通过，整体 `screen_pass=false`、`downstream_registration_eligible=false`。结论：本 split 支持 EMA teacher 优于 online teacher 的 transfer 结果，但 EMA-KD 对 CE 的概率质量退化仍未解决；不进入 discovery，不调参、不复用 monitor 做归因。停止此预注册学生线；后续须另注册假设并使用全新数据角色。详细指标、KD 机制诊断、报告和 checkpoint hashes 见 [`ema_kd_sealed_monitor_transfer_seed2197_protocol_20261206.md`](docs/team_a_representation/ema_kd_sealed_monitor_transfer_seed2197_protocol_20261206.md)。本实验未提交或推送。
+
+### 2026-12-06：Team A KD 候选去重与下一门槛
+
+为决定 seed 2197 后是否再启动一个 KD 变体，交叉核对了近期协议、候选文献筛查及实验日志。uncertainty-weighted KD、quality-aware KD、`alpha_kd=0.5`、confidence-target repair 与 teacher temperature 都已有实现或多 split/固定点证据，结论分别为无稳定端到端增益、seed 敏感、仍未超过 CE 或不支持额外温度处理；不得当作新方向重复搜索。LUD 的 logit-rank objective 机制有区别，但其 teacher quality 前置条件没有满足。当前结论是**不启动新 student KD 训练**；下一步先另行起草 teacher eligibility 预注册协议，明确质量、概率与互补性门槛、样本角色、失败停止规则，再做 dry-run 审核。未新建 split、读取 2197 monitor、加载模型或训练；证据表与决策见 [`team_a_kd_evidence_ledger_and_next_gate_20261206.md`](docs/team_a_representation/team_a_kd_evidence_ledger_and_next_gate_20261206.md)。未提交或推送。
+
+按上述下一步继续写出 teacher eligibility gate protocol 草案，提出 train/selection/gate/sealed-monitor 的互斥角色（每已知类 `440/25/10/25`），固定当前 teacher recipe 与 matched CE 控制，并将 accuracy/NLL 概率质量、CE-error 子集的 teacher true-class ranking 作为资格判断。rank 数值阈值和最小子组样本数仍待设计审阅，文档明确标为 draft，不是注册或训练授权；seed 2197 monitor 未读取，未生成新 split/运行模型。草案见 [`teacher_eligibility_gate_protocol_draft_20261206.md`](docs/team_a_representation/teacher_eligibility_gate_protocol_draft_20261206.md)。
+
+### 2026-12-06：teacher eligibility gate 草案审查与停止
+
+审查发现当前草案不宜进入注册：固定 ResNet-34 EMA teacher recipe 已在 seeds 2195/2196/2197 的 split-matched 学生筛查中重复未通过相对 CE 的概率质量门，另有多 seed true-class rank 审计显示 CE-error 子组 broad top-5 互补性不足。新开 split 重训同一 recipe 的决策价值有限，不解决已观察的 CE-relative NLL 退化。草案的 600-row gate 对 1 pp accuracy margin 缺少精度/功效论证；按既有 seed 2189 CE-error 比例估算，600-row gate 约只有 160 条 CE-error，rank 主终点、效应门槛、最小子组和类覆盖规则也未冻结。上述区间仅为设计警示，并非正式功效分析；未使用 sealed monitor 数据估计不确定性。
+
+决定暂停该草案：不注册、不生成新 split、不训练相同固定 teacher recipe。后续只有在提出不同且可检验的 teacher-recipe 假设、论证样本量并预先固定主终点与停止规则后，才重新设计 fresh 实证。该审查未打开或分析 seed 2197 monitor、未加载模型、未训练或推理。详见 [`teacher_eligibility_gate_design_review_20261206.md`](docs/team_a_representation/teacher_eligibility_gate_design_review_20261206.md)。本次仅本地记录，未提交或推送。
+
+进一步去重了已有不同 teacher 候选记录：MixUp 未过准确率/几何门；RandAugment 虽提高准确率但 NLL/几何门失败；ResNet-50 未过准确率/几何门；DINOv1 虽提高准确率/邻域但 NLL/几何门失败；DINOv2 有 CIFAR-100 retrieval-pretraining 污染风险；iBOT 明确不得作为 DINO 失败后的权重 sweep；SimCLR known-only protocol 尚无适配与 compute 依据。当前没有可直接承接的合格 teacher candidate，故下一阶段不能靠换 split 或小幅改 recipe 续跑；须提出并论证一个此前未被停止规则覆盖的新 teacher/知识信号假设，否则保持停止状态。以上均为既有文档复核，没有重新运行候选试验。
+
+### 2026-12-06：CE 学生作为下一代 teacher 候选初筛（只读）
+
+针对“是否必须由负责人提供新 teacher 权重”的问题，完成论文与本地接口筛查，提出 Born-Again / student-as-teacher 假设：用 known-only CE ResNet-18 的 G0 checkpoint 教师化同构 G1 学生，区别于重复训练弱 ResNet-34 EMA teacher。文献源为 Furlanello et al., *Born Again Neural Networks*, ICML 2018 / arXiv:1805.04770；该 closed-set 结果仅作假设来源，不能外推 GCD。项目现有 CE 学生 checkpoint 保存 known-class metadata，`train_student` 接受外部 `--teacher-ckpt`，故接口看起来可复用，但完整结构/来源校验仍须在新 run dry-run 证明。建议后续三臂为 G0 CE teacher、配对 G1 CE control、G1 CE+standard KD；所有拟合仅 known train，checkpoint selection 与 sealed known monitor 分离。当前仅候选初筛，未生成 split、未加载模型、未训练/推理，也未打开 seed 2197 monitor。未正式注册或授权运行。详细边界及设计见 [`born_again_ce_student_teacher_candidate_screen_20261206.md`](docs/team_a_representation/born_again_ce_student_teacher_candidate_screen_20261206.md)。
+
+### 2026-12-06：CE-only encoder LR stability screen（seed 2199）
+
+为排查 Born-Again seed 2198 CE 表征塌缩是否与 encoder 更新尺度有关，预注册同 split 的 teacher/student 四臂 CE-only 对照，只改变 encoder LR scale（0.1 vs 1.0），head LR 均为 0.001。训练前修正 runner 的 selection/`val` role hash key 映射；专项测试 33 passed，全仓测试 536 passed（1 条既有标量转换 warning），CUDA/权重哈希/配方配对预检通过。Seed 2199 split SHA-256 为 `09A1E66E0F16B490B4D96FF07263A5209A9563C09A623FCC9FD23524AEF9FF31`，分为 27k train、1.5k selection、1.5k sealed monitor。
+
+结果：teacher scale 0.1 与 student scale 0.1 均完成 4 epoch，selection accuracy 分别 71.67% 与 71.47%，四轮表征均 finite/non-collapsed；对应 scale 1.0 均在 epoch 1 后触发零特征范数/零跨样本标准差 guard（首批 CE encoder gradient norm 分别 16.681、16.770，说明 encoder 梯度路径非零）。在这个 seed/split 上，scale 0.1 满足预注册的“避免检测到的塌缩”窄工程结论；不能证明 LR 是 seed 2198 失效的唯一原因，也不是 LR 最优值或 GCD/KD 收益结论。由于两臂失败，sealed monitor 保持未读；没有构造/评估 unknown/test/discovery 数据，没有重跑失败臂。机器报告 SHA-256 `27564AE0014DFD63F3855E106681E3A06D695054BAF0A5EEC1F6489DE164851D`。协议、分臂结果与完整边界见 [`ce_encoder_lr_stability_protocol_20261206_s2199.md`](docs/team_a_representation/ce_encoder_lr_stability_protocol_20261206_s2199.md)。仅本地记录，未提交或推送。
+
+### 2026-12-06：CE-only encoder LR stability independent replication（seed 2200）
+
+为排除 seed 2199 单 split 偶然性，在冻结 seed 2200 后复跑相同四臂 CE-only 对照；配方未改变，仅 data seed/split 改变。候选 known-class 集无历史重复，split SHA-256 `6DA4CB1E42F9D878EAA1265BB376ECE431F5500CDCC3C09F5E9BACBC695F4191`；role ordered hashes（train/selection/monitor）为 `0151A80CE8379515EF452B718BBA42F2DCBB0E08294742CDAE54F9D8A3D3500D`、`2D11AFE97030C435EDCF08F59B9C62612FBA62941C8ABF837A55BF1FB4F5B5F5`、`772F004BBB250627120F1497748FABA9E02BD4E896CEA4A07B9372565C82F019`。teacher/student scale 0.1 均完成四轮，best selection accuracy 分别 71.93%、69.27%，各轮特征健康；scale 1.0 两臂均 epoch 1 表征全零后触发 guard，首批 CE encoder 梯度范数 14.876、17.050。该重复支持“scale 0.1 在两个 split 避免此检测塌缩”的窄工程结论，仍不是因果证明、最优 LR 或 GCD 结论。任一臂失败使 monitor 按协议未读；不补跑。机器报告 SHA-256 `F11D208D2233CD0E2BFE021DA0CD0C12FC7849F8DD3CF1FC9935FD6E335ECAA7`。协议和详细边界见 [`ce_encoder_lr_stability_replication_protocol_20261206_s2200.md`](docs/team_a_representation/ce_encoder_lr_stability_replication_protocol_20261206_s2200.md)。
+
+### 2026-12-06：Born-Again fresh split seed 2201 screen
+
+根据两 split LR 稳定性复现，将 encoder scale 0.1 和 collapse guard 固定在全新 G0 CE、G1 CE、G1+standard KD 三臂（其他原 protocol 配方不变）。seed 2201 独立 split SHA-256 `89D6F5BCD2562B32D24624EADA86F50B298720AF608B70E0DBF66130CB4C0878`，三个 known-only 数据角色 hashes 与所有训练配置一致；三臂均 4 epoch 健康完成，selection-best epoch/accuracy G0 `4/71.27%`、G1-CE `4/71.07%`、G1-KD `3/73.47%`。全部 checkpoint/config 冻结后才打开 1,500-row known sealed monitor，未构造/遍历 unknown/test/discovery。Monitor accuracy/NLL/Brier/ECE/15：G0 `70.67%/1.00272/0.40260/0.06845`，G1-CE `70.20%/0.98719/0.40626/0.06069`，G1-KD `72.40%/0.92173/0.38458/0.04606`；KD 相对 CE accuracy `+2.20 pp`、NLL `-0.06546`、Brier `-0.02168`、ECE `-0.01462`，几何门及 KD 机制均通过，registered screen pass。结果支持在新 split 上进一步预注册 downstream GCD 检验，但不能声称新类发现提升，不能复用 monitor 调参。报告 SHA-256 `87BABD702F4C29887167B3A42637F823532DD747177A62D7A5A53695A60FA9CB`；完整设计、hash 与指标见 [`born_again_ce_student_teacher_protocol_20261206_s2201.md`](docs/team_a_representation/born_again_ce_student_teacher_protocol_20261206_s2201.md)。
+
+### 2026-12-06：Born-Again seed 2201 frozen GCD representation diagnostic
+
+为评估 seed 2201 已通过 known-only monitor gate 的 G1-KD 是否值得做进一步 GCD 研究，先审计常规 `train.py discover`：该入口会重建通用数据 bundle，并使用 validation 校准 detector threshold；它与本次注册的 27k/1.5k/1.5k train/selection/monitor 角色不同，且 monitor 已读取，故没有直接运行默认发现入口。另写隔离 runner，只加载冻结的 G1-CE 与 G1-KD checkpoint、CIFAR-100 test images；不构造 train/selection/monitor、不计算 detector threshold，也不训练或调参。按预注册 oracle diagnostic，用语义 split 的真实 known/novel membership 选出 4,000 个 novel test rows（40 类、每类 100 张），L2-normalized backbone feature → PCA(32, whitening) → L2 normalize → KMeans(K=40, 10 restarts, seed 42)。测试类标签只用于 oracle 子集选择与最终 ACC/NMI/ARI；此流程不是可部署的 novel 候选产生方式，oracle K 也不是 Auto-K。需注意官方 CIFAR-100 test corpus 曾用于项目其他 split 的分析，因此结果是单 split 条件性探索，不视作全新外部测试集。
+
+G1-CE oracle novel-only ACC/NMI/ARI `0.4500/0.52304/0.30002`；G1-Born-Again KD 为 `0.4900/0.54323/0.31502`，差值 `+4.00 pp/+0.02019/+0.01500`。对 4,000 novel images 的 oracle 聚类结果有正向信号，但未评测检测器、候选 recall/purity、Auto-K，也无跨 seed 复现；不得据此宣称端到端 GCD 改善或在该 test corpus 上筛选方法。结果及数据流字段见 [`born_again_oracle_novel_cluster_protocol_20261206_s2201.md`](docs/team_a_representation/born_again_oracle_novel_cluster_protocol_20261206_s2201.md) 与 `analysis/team_a_born_again_student_teacher_20261206_s2201_oracle_novel_cluster.json`（SHA-256 `E268115977FC1CDA70C70BE694823AC4B73F1BABC3EA5A7D86AB01F0ECE14282`）。新增 runner `scripts/run_born_again_oracle_novel_cluster_audit.py` 和隔离测试 3/3 通过；本次不提交、不推送。
+
+### 2026-12-06：Born-Again fresh-split end-to-end GCD seed 2202
+
+预注册 seed 2202 的三臂复核（G0 known-only CE teacher、配对 G1-CE、G1-Born-Again standard KD）完成。运行前修复 runner 配方校验的递归调用，并将校准角色核验改为读取 `calibration_report.json`（校准协议实际不在 `discovery_report.json`）。focused tests `3 passed`，脚本编译、`git diff --check` 和完整预检通过；seed split 与已用 semantic-hard known 集不重复，split SHA-256 `B634461F2566D0CB7ED00ED278654571C039BE4BD76CC07CA0B6A6B25F1F52A6`，训练/selection/calibration 为 27,000/1,500/1,500 且角色哈希在训练配置及发现 bundle 中一致；预训练权重哈希与 torchvision 匹配，配对初始化相同，CUDA 可用。三臂均完成四轮并通过非塌缩/梯度健康门；全部 checkpoint/config 冻结后才构造官方 test bundle。
+
+数据角色说明更正：1,500 calibration 行在 checkpoint 冻结后，先被原 Born-Again screen runner 用于其预注册 known-only 指标/门诊断，随后又被 downstream discovery 用于拟合 95% known-coverage threshold。因此它不是 sealed monitor，发现报告中的 calibration acceptance rate 也不是独立阈值泛化估计；screen gate 仅报告，runner 未以它来选择 checkpoint 或决定是否继续。selection/calibration 在 source index 空间互斥（交集 0），每臂均为 1,500 行；threshold 仅根据已知 calibration 分数拟合，test 标签不参与训练、校准、候选产生或 Auto-K。
+
+已知后选择诊断 G1-CE accuracy/NLL/Brier/ECE-15 为 `72.47%/0.9660/0.3895/0.05831`，G1-KD 为 `74.20%/0.8612/0.3642/0.04633`；该结果通过原 screen gate，但因与后续 calibration 共用同一角色，不称为独立 sealed-monitor 复现。
+
+端到端 frozen pipeline（max-softmax、已知 95% coverage、detector candidates、projection-PCA(32)+KMeans silhouette Auto-K 2–50）结果为：KD 相对 CE 的 AUROC `+0.01209`、AUPR `+0.01289`、FPR95 `-0.01300`、unknown rejection `+0.70 pp`；候选数 `764→802`，purity `0.64267→0.64713`（`+0.45 pp`），unknown recall 两臂均 `1.0`。但 candidate-only unknown ACC/NMI/ARI 分别下降 `1.10/4.35/2.47 pp`；Auto-K `47→33`，两者相对真实 K=40 的绝对误差都为 7。次要 all-unknown oracle-K NMI `+0.01656` 不可部署，不能抵消 candidate-only 指标回退。注册方案虽指定了结果列表，但没有指定单一数值主终点或聚合 pass rule，因此这些配对差异按描述性证据解释；在目标 candidate-only clustering 上未见改善。该单 fresh class split、复用过的 CIFAR-100 test corpus 上的结果方向混合，不应推广、换指标、调参或启动同配方 sweep。若续做，需提出独立于该测试结果的研究理由并另行预注册。
+
+结果与 runner/role 说明见 [`born_again_fresh_split_gcd_confirmation_protocol_20261206_s2202.md`](docs/team_a_representation/born_again_fresh_split_gcd_confirmation_protocol_20261206_s2202.md)、[`run_born_again_fresh_split_gcd_confirmation_s2202.py`](scripts/run_born_again_fresh_split_gcd_confirmation_s2202.py) 和 [`test_born_again_gcd_confirmation.py`](tests/test_born_again_gcd_confirmation.py)。机器结果 SHA-256 `00E05563911395EE814D1612C487E01DDA0E620F67F7E27B7E6C3E91283F0C98`，known-only screen report SHA-256 `B1FAA2406BDED71807C662D0CDB698A7FF22FA20D1051B9B80F3ECEF16C708C6`。本阶段仅本地修改，未提交或推送。
+
+### 2026-12-06：Team A 候选去重审计与 no-go
+
+针对 seed 2202 的 candidate-only clustering 未改善且下游指标方向混合，复核 KD 缩放/不确定性/repair、teacher–CE rank complementarity、类中心与关系蒸馏、superclass taxonomy、LUD/logit-rank 和 Born-Again 下游记录。类中心、taxonomy/coarse、关系蒸馏都有既有试验；teacher 排名互补性及 EMA-KD 的 CE-relative 门槛未通过；LUD 虽含不同的 logit-rank 机制，但仍依赖当前不合格 teacher；seed 2202 未设单一数值主终点，且不可用于反向选择方法。因此当前没有足够独立依据启动新的 Team A 训练，决定 no-go：不构造新损失组合、不生成新 split、不调参或重跑。下一次 fresh 实证须先有新的知识信号来源、独立于 seed 2202 的研究理由、预注册单一主终点及隔离数据角色，并通过 dry-run；若依赖 mixed-pool/novel 语义监督，先协调 B/C 的接口。完整审计见 [`team_a_candidate_dedup_and_no_go_20261206.md`](docs/team_a_representation/team_a_candidate_dedup_and_no_go_20261206.md)。本次仅本地写入，没有加载模型，未推理、训练、提交或推送。
+
+### 2026-12-06：CPF-GCD 与相邻 ViT/GCD 文献可行性筛查
+
+为响应“不局限于 A/B/C 分工”并寻找区别于已有 teacher/KD 的知识信号，复核 CPF-GCD、Dual-Space Spectral Routing 和 SubViT 的 arXiv 全文/摘要及公开代码，再与本地模型接口比对。CPF-GCD 用低秩可组合 primitive field 改写 ViT patch tokens，官方仓库含 CIFAR-100 SimGCD 集成，因此通过机制独立性与数据集相关性初筛；其 CIFAR-100 配方加载 DINOv1 ViT-B/16，使用 224px 输入和 SimGCD 混合 known/unlabeled 目标，训练 200 epoch。相对地，本地模型仅有 ResNet/MobileNet 全局向量，当前注册 CIFAR 配方为 64px，且无 DINOv1/ViT 权重缓存，不能直接把官方方法作为当前 CNN 的 drop-in。公平验证至少要有相同 ViT/backbone/pretrain/transform/horizon 的无 CPF 对照，且需确认 standalone 模块许可范围及 checkpoint provenance。Dual-Space 与已有 12/3 文献筛查重叠，本轮不重复复核；其官方代码仍未定位。SubViT 面向 CUB/飞机/汽车细粒度 GCD，链接仓库暂为空，不作为当前实现候选。
+
+决策：CPF 进入无训练的架构可行性 dry-run 候选，不启动性能实验、不下载大 checkpoint、不改主模型或默认配置；若检查发现不能获得兼容预训练/公平 ViT 对照，则 no-go。本轮仅引用既有文档中的 seed 2202 结论，没有二次分析其机器输出，也没有据此选择 CPF 的结构、阈值或超参；未构造新 split、未加载模型或数据、未训练/推理/提交/推送。详细实现需求和来源见 [`cpf_gcd_candidate_feasibility_screen_20261206.md`](docs/team_a_representation/cpf_gcd_candidate_feasibility_screen_20261206.md)。
+
+### 2026-12-06：CPF token 原型合成张量 dry-run
+
+为验证候选模块而不污染现有 CNN trainer，新增独立 token prototype `novel_discovery/compositional_primitive_field.py` 和测试 `tests/test_compositional_primitive_field.py`。模块接受 `[B,N,D]` patch tokens，保留残差输出及可选 assignment/attention 诊断；尚未连入 `UKDNet`、checkpoint 工厂、teacher/student trainer 或 discovery pipeline。实现参考论文机制，并用官方仓库确认归一化轴；没有复制或执行上游文件。首轮测试抓到的是我写错的 `data_assignment` 测试归一化轴（应沿 patch 维对每个原语求和），修正测试断言后，focused tests `14 passed`，模块与测试编译通过。
+
+另用随机权重 torchvision ViT-B/16 做合成 GPU 结构测试：224 输入产生 `[2,196,768]` patch tokens，接 CPF 和 100 类线性头，前向/反向 finite，RTX 4060 peak allocated CUDA memory `0.999 GiB`。随后从固定 revision `facebookresearch/dino:7c446df5b9f45747937fb0d72314eb9f7b66930a` 成功加载官方 `dino_vitb16(pretrained=True)` checkpoint；该 revision 的官方 `hubconf.py` 指向 `dl.fbaipublicfiles.com/dino/` 并以 `strict=True` 加载。权重文件 343,242,485 bytes，本机计算 SHA-256 `bf34ad0f424b9029b593e8dc3ed553bf26e88bcba0d32bf3e62a6209cb64c85e`（仅本机身份记录，未与独立上游 checksum 对照）。在随机合成 `[2,3,224,224]` 输入上得到含 CLS 的 `[2,197,768]` tokens，CPF 与合成 100 类头完成 finite forward/backward，CPF 参数梯度均 finite，RTX 4060 peak allocated memory `0.992 GiB`。这证明 pinned 官方预训练入口与 CPF patch-token 接口兼容，不证明训练吞吐/含 optimizer 的完整显存预算或方法收益。额外 trainer 接口审计发现现有 `UKDNet` 仅支持 ResNet/MobileNet，训练器也依赖 CNN feature/optimizer 约定，不能直接用 `train_student` 跑 ViT；当前 CIFAR transform profile 虽可 resize 到 224，但不是上游 CPF recipe 的自动等价物。因此仅 checkpoint/API gate 通过，暂不改主模型/默认配置；下一步必须先独立注册 ViT-only CPF/无 CPF 配对协议、数据角色/主终点，并完成 optimizer-state/memory dry-run。未读 CIFAR-100、未构造 split、未训练/评估、未提交/推送。详细记录见 [`cpf_gcd_candidate_feasibility_screen_20261206.md`](docs/team_a_representation/cpf_gcd_candidate_feasibility_screen_20261206.md)。
+
+随后完成独立 ViT adapter 和合成两视图 optimizer dry-run：新增 `DinoCpfFeatureAdapter`，CPF/无 CPF 两臂共用 DINO intermediate-token contract 与 `CLS + mean(patches)` readout，可选按官方约定只解冻最后 transformer block；不接 `UKDNet`。审计确认本地现成 NT-Xent 与 SupCon 可复用，但没有 CPF 所需跨视图 self-distillation 和 mean-entropy，因此新增隔离 `SimGCDTwoViewObjective` 组合现成 SupCon/NT-Xent 并实现这两项。测试直接对照 pinned upstream 训练公式、温度 schedule、loss weighting、两视图 shape 和梯度；曾有 6 个 fixture 因 warmup horizon 设置不合法失败，按上游要求令小 epoch 测试明确传入合法 warmup 后，focused suite `36 passed`。Fake-backbone tests 也验证两臂 shape/配对权重/最后 block 梯度/state-dict round-trip/非法 token contract。再以缓存 DINO-B/16 权重、合成 `[2,3,224,224]` 底图生成两组小噪声 view（模型实际输入 `[4,3,224,224]`）、CPF M/H=16/16、末块解冻、上游三层 DINOHead 形状和 SimGCD objective 做一轮 SGD(momentum=0.9)。得到 41,222,915 trainable parameters、55 optimizer-state tensors、所有 loss/梯度/更新有限；首轮峰值 allocated/reserved 为 `0.940/1.047 GiB`。复测加入实际 DINO no-CPF 控制前向，控制与 CPF feature shape 均 `[4,768]` 且 finite；最终峰值 allocated/reserved 为 `1,009,869,824 / 1,124,073,472` bytes（约 `0.940/1.047 GiB`）。随机初始化 CPF 与控制的输出差异只用于确认接口路径，不是性能结果。该 dry-run 验证了合成两视图的特征/目标/优化器链路，但 Gaussian noise 不是官方增强、仅一个 underlying batch=2、没有 dataloader/scheduler/resume/evaluation，不代表官方 batch128 或完整训练预算。进一步核对 pinned upstream 的 output dimension 是 `num_labeled_classes + num_unlabeled_classes`（由 class split 给定），而本地发现流程可使用 K-free Auto-K；故 faithful SimGCD 结果会带已知总类别数先验，不能直接表述为现有 K-free workflow 的改进。协议仍标记为 draft，未注册/不授权数据训练；独立评估来源、known-K/K-free 研究范围、primary endpoint 数值 margin、正式数据角色/停机规则仍需锁定。无 CIFAR、split 或正式训练，未改默认配置、未提交/推送。详见 [`cpf_vit_paired_feasibility_protocol_draft_20261206.md`](docs/team_a_representation/cpf_vit_paired_feasibility_protocol_draft_20261206.md)。
+
+### 2026-12-07：CPF 项目主题边界与 K-free 接口审计
+
+为按开题/中期材料确定下一步方向，重新用 UTF-8 抽取并核对两份 DOCX 原文：项目主线是已知分类、未知检测与无监督新类聚类一体化，并以不确定性感知知识蒸馏为核心；中期明确未知类别总数由无标签数据自动估计，真实类别数只用于最终回顾性评价。因此官方 CPF-SimGCD 的 `K_labeled + K_unlabeled` 输出头与联合类别数先验不符合本项目当前 K-free 主协议，不能以其 faithful run 作为项目主结果。只读比对 `DinoCpfFeatureAdapter`、`SimGCDTwoViewObjective`、`UKDNet`、冻结候选池和 Auto-K：现有 adapter 仅输出 `[B,D]` 全局特征，没有 UKDNet 多头输出；候选导出需已知分类特征、projection、风险分数及候选 mask；现有 Auto-K 则只用候选几何和预设上界，可继续保持 K-free。故 CPF 如保留，只能作为严格匹配 ViT baseline 下、接入项目既定 K-free discovery readout 的补充表征 ablation，不能声称验证了 uncertainty-KD；官方 SimGCD loss 也不能带总 K 原样照搬。CIFAR-100 test corpus 已用于历史实验，任何新 CIFAR 结果只能作探索性 fresh-split screen；确认性研究需事前指定独立评估源。未访问数据/历史 test 输出、未建 split、未加载 checkpoint、未推理/训练；未改源代码、未提交或推送。详细边界和进入实验前五项门见 [`cpf_project_scope_kfree_integration_audit_20261207.md`](docs/team_a_representation/cpf_project_scope_kfree_integration_audit_20261207.md)。
+
+### 2026-12-07：CMS K-free 与标签隔离审计
+
+按 AdaGCD 筛查的下一步要求，固定审计其引用的官方 CMS 仓库 commit `3ed860eb7e1ed6879706ff6660f64be8641d52ec`，只读检查训练、`test_agglo` K 选择、mean-shift 聚类入口和 CIFAR loader。训练损失本身仅将已标注 known labels 用于 supervised contrastive；但训练结束后每 epoch 都把评估集真值传给 `test_agglo`，而该函数按评估集 old-class clustering accuracy 选择 `estimated_k`，并用其作为 `img_agglo_score` 选择 checkpoint。默认非 inductive 路径将 `train=False` 的官方 test dataset 直接设为该 loader，构成 test-label K/checkpoint selection leakage。下游聚类脚本从 checkpoint 读取已选好的 `k`，并未提供独立 label-free Auto-K。仓库名中的 mean-shift 与实际 Ward-linkage/fcluster 读出也需区分。GitHub API 未识别许可证，固定 commit tree 无 LICENSE。结论：CMS 不符合本项目中期材料的“真实 K 仅用于最终回顾评价”，不移植、不复现、不训练；本地 KNN 邻域相关实现与实验已较充分，不能重复照搬。CPF、AdaGCD、CMS 三候选目前均未通过 K-free 与可复现性/隔离门，不以候选筛查本身作为启动训练的理由。完整证据与源码链接见 [`cms_kfree_label_isolation_audit_20261207.md`](docs/team_a_representation/cms_kfree_label_isolation_audit_20261207.md)。本阶段仅联网读取固定 revision 的公开元数据/源文件并写入审计记录；未下载或执行上游代码，未访问本地数据/checkpoint，未创建 split、推理或训练。未提交或推送。
+
+### 2026-12-07：冻结 Auto-K 曲线形态审计（seed 2112）
+
+为落实既有 seed-2112 selector 报告建议的诊断，只读取 `analysis/auto_k_selector_s2112.json` 中 silhouette arm 的 `cluster_diagnostics[*].{k,silhouette}` 字段。K=2–50 共 49 点，峰值在 K=26 (`0.123206`)，K=50 为 `0.111586`（峰值的 90.6%）；第二高点 K=33 (`0.121272`)，仅低约 1.57%，其余高值散布在 K=28–47。故曲线不是上界处持续上升，而是中高 K 的非单调宽平台/弱峰，不能把单点 argmax 视为清晰 K 证据。此审计未读取 ground-truth K、ACC/NMI/ARI、未知标签或 purity 字段，也未重新加载特征/图像/checkpoint 或重跑聚类；不据此调整上界或默认 selector。下一步若有独立评估来源，可预注册候选池 subsample 下 silhouette-vs-K 的不确定性选择规则；它不同于已做过的随机初始化/assignment stability，但尚未证明更优，需 synthetic-only 契约测试、fresh split 与独立主终点后才可考虑实验。本地记录见 [`auto_k_s2112_curve_shape_audit_20261207.md`](docs/team_a_representation/auto_k_s2112_curve_shape_audit_20261207.md)。本阶段为冻结报告的描述性审计，无代码/数据/模型变更，无训练、推理、split 创建、提交或推送。
+
+### 2026-12-07：重采样 silhouette 不确定性 Auto-K 合成原型
+
+针对 seed-2112 silhouette-vs-K 弱峰，新增隔离候选实现 `novel_discovery/auto_k_uncertainty.py`：20 次无放回 subsampling，对配对的每个 K 计算 silhouette 均值/SE，按 one-SE rule 取落入峰值 1 SE 内的最小 K。原型只有 feature/max-K 输入，不接生产 pipeline、不改默认参数，返回完整逐 K 诊断。新增 `tests/test_auto_k_uncertainty.py` 用 synthetic blobs 覆盖三簇恢复、one-SE 纯函数在平台上选择最小合格 K、固定 seed 重现、非法形状和塌缩分区 fail-fast；`4 passed`，py_compile 通过。首轮测试暴露 fixture 对 4 行输入抽样下限的误解，已修正测试以直接验证重复点造成的塌缩防护。Focused 测试仍提示该边界下 sklearn 预期的 `ConvergenceWarning`，之后实现按 contract 中止，不会把无效 silhouette 静默输出。
+
+暂不在真实候选池运行：seed 2112/2202 保存的发现产物无 candidate feature matrix；seed 2202 还使用历史已评估过的官方 CIFAR-100 test corpus。重新提取 embedding 会引入重复数据使用，而目前没有独立角色/外部池可用于验证，因此不能据合成测试声称 Auto-K 改善。完整规则、限制与实验门见 [`auto_k_subsample_silhouette_prototype_20261207.md`](docs/team_a_representation/auto_k_subsample_silhouette_prototype_20261207.md)。本阶段新增隔离代码/合成测试；无真实数据、模型 checkpoint、split、推理或训练；未改生产默认、未提交或推送。
+
+### 2026-12-07：K-free GCD 文献候选筛查（AdaGCD）
+
+CPF-SimGCD 的固定总类别数先验与中期材料的 Auto-K 边界不符，遂检索“无需预知未知类别数”的 GCD 候选，读取 Yan et al. 的 AdaGCD（arXiv:2507.01711）HTML 全文方法/实验段落和 API 元数据，并对 GitHub REST 做论文标题、`AdaGCD`、`AdaSlot` 仓库搜索。AdaGCD 以 DINO 局部特征、Adaptive Slot Attention、masked slot decoder 重构及图像级监督/无监督对比学习组织表征；摘要声称不需先验未知类别数，且覆盖 CIFAR-100/CUB，方向比固定总 K 的 SimGCD 更贴近项目要求。但动态 component-slot 数不等同于最终数据集 novel-cluster K 自动估计：正文仍列出 CIFAR 80 known/100 total，最终 assignment/评估是否用 oracle K、如何分配 cluster 未充分说明；`K_max=50` 只是局部 slot 容量。本次有限检索未定位到可信作者官方 repo，许可证、标签隔离与数据角色也无法审计。AdaGCD 与 CPF 同属 DINO 局部 slot/patch 结构，且其 SupCon/unsupervised contrastive 与本地已有目标有重叠；仅“用了动态 slot”不足以启动移植/训练。结论：保留为待核验候选，不实现、不训练；下一阶段只查补充材料/作者正式代码与最终 K 选择协议，并按项目 K-free Auto-K、known-only校准和 sealed-label 规则审查。若无法证明确实 K-free 或无法确认代码/许可，停止该方向。未下载代码/权重/数据，未访问项目数据或生成 split。详见 [`kfree_gcd_candidate_screen_20261207.md`](docs/team_a_representation/kfree_gcd_candidate_screen_20261207.md)。
+
+### 2026-12-07：重采样 silhouette one-SE 合成压力测试结论
+
+执行预注册 `scripts/run_auto_k_synthetic_stress.py`：4 种合成几何（平衡分离、不平衡分离、平衡重叠、层级配对簇），每种 10 个 seed；比较全样本 silhouette argmax 与 12 次、80% 无放回 subsampling 的 one-SE 规则，搜索 K=2–10，`n_init=5`。40/40 配对选择的 K 完全相同，配对绝对 K 误差变化为 0。两方法在分离簇上精确率均为 90%、MAE 0.2；重叠簇均为 10%、MAE 2.3；层级簇均未命中 K=6、MAE 3.1。当前原型无合成证据支持其改善，判定 no-go：不接生产 pipeline、不改默认、不在当前协议下启动真实数据实验，也不事后调节 multiplier/sample fraction。该结果仅限所测合成设定，不作为真实数据无效性的证明。机器 JSON SHA-256 `FAD0287A3F6E54D09975BCB3E9AD70FB0F85677E6343B16B83DB2560874D1295`；细节见 [`auto_k_subsample_silhouette_synthetic_protocol_20261207.md`](docs/team_a_representation/auto_k_subsample_silhouette_synthetic_protocol_20261207.md)。本阶段只使用合成矩阵、未读项目数据/checkpoint/真实标签、未创建 split、推理或训练。
+
+### 2026-12-07：AdaGCD 端到端 K-free 与代码补充核查
+
+按候选筛查的下一道门检查 arXiv v1 HTML/API/源包。源包没有独立补充材料；主文中的 AdaSlot 输出是每图 `K_max × D` slots，默认 `K_max=50` 是容量上界。主文评估描述为“对整个数据集聚类”并以 Hungarian matching 对真值计 All/Old/New accuracy，但没交代从表征到最终离散数据集类别分配、估计 novel cluster 数的算法；数据协议虽说明 known-label 验证集来源，也未明确其训练/模型选择角色。因此动态 per-image slots 不能证明端到端 K-free，也无法审计完整标签角色。GitHub 精确 `"AdaGCD"` repository 页面显示 0 结果，REST API 本次被 rate limit（403）；只能说有限检索未定位官方实现，不能断言不存在。维持 no-go：不实现、不训练，待最终 K-free 算法、数据角色及官方代码/许可证均可核验后再议。记录更新见 [`kfree_gcd_candidate_screen_20261207.md`](docs/team_a_representation/kfree_gcd_candidate_screen_20261207.md)。只读取论文资料和公开检索页面，未运行/下载代码、权重或数据，未读取项目图像/checkpoint/labels，未训练、推理或建 split。
+
+### 2026-12-07：Gap Statistic Auto-K 合成筛查（no-go）
+
+新增独立合成 runner `scripts/run_auto_k_gap_synthetic.py`，先锁定 PCA 旋转 bounding-box uniform reference、B=10、K=1–10、`n_init=5` 及 Gap 一标准误选择规则，再按既有四种几何 × 10 个生成 seed 与 silhouette argmax 配对比较。主筛查三种几何（30 seeds）Gap pooled MAE=`0.8`、silhouette=`0.9`，仅改善 `0.1 K`，未达到预注册 `0.5 K` 门槛；分离两种几何 exact rate 是 `100%` vs `90%`，通过另一门槛，但重叠几何 Gap MAE `2.4` 略差于 silhouette `2.3`，精确率 `20%` vs `10%`且波动较大。层级诊断两者都只识别出约 3 个 coarse groups。联合准入条件失败，停止该配置，不进入下一轮、真实数据或调参。结果 SHA-256 `7A74FE6D11E66DDA2E97C601F3612121554DCCCE3E5D893530859BAA122C1C52`；合并聚焦测试 `7 passed`。协议与分项见 [`auto_k_gap_synthetic_screen_protocol_20261207.md`](docs/team_a_representation/auto_k_gap_synthetic_screen_protocol_20261207.md)。仅合成数据/标签评分；未访问真实项目数据、模型 checkpoint、训练/推理、建 split 或改生产默认。
+
+### 2026-12-07：fresh class split 跨实验图像来源重叠审计
+
+只读比较 semantic-hard seeds 2195、2196、2197、2201、2202 的 split JSON `known_classes`。尽管每个 seed 的 known-class 列表都不同，任意两组仍共享 32–42 个 known 类，即 CIFAR-100 train 中共享 16,000–21,000 个潜在图像 ID（各自 60 known 类池的 53.3%–70.0%）。因此单次实验内部角色互斥仍成立，但不同 seed 不是图像样本独立的 replication；它们更准确是重复 class-partition/role assignment screens。例：2197–2202 有 32 个共同 known 类，按独立随机角色分配近似，monitor→另一 seed train 的跨角色重叠期望约 720 行；这不是实际逐样本交集，本审计未读取 CIFAR labels/images 来算精确值。后续不能把这些 seed 当独立样本合并推断；若需样本独立确认性复现，需要图像 ID 级不相交来源或外部数据。完整 pairwise 交集与解释见 [`cross_split_source_overlap_audit_20261207.md`](docs/team_a_representation/cross_split_source_overlap_audit_20261207.md)。本次只读取 split JSON 中 class IDs，未读 CIFAR train/test 文件或图像/标签、未加载模型、训练、推理、建 split、提交或推送。
+
+### 2026-12-07：CUB-200-2011 官方外部数据源获取与适配初筛
+
+为寻找独立于 CIFAR-100 的图像来源，核验 Caltech 官方 CUB 页面和 DOI `10.22002/D1.20098`。官方 `CUB_200_2011.tgz` Range GET 可访问，精确长度 `1,150,585,339` bytes；但实测吞吐约 14–15 KB/s，约 50 秒仅收取 835,584 bytes，估算完整下载需约 22 小时以上，故停止低效下载。该 ignored 路径目前只保留不可解包的续传片段，不代表数据已获取；官方源图像限非商业研究/教育，且官方警告与 ImageNet 有重叠。Hugging Face 两个候选仓库未含可核验完整数据，未采用第三方重打包。
+
+代码审计显示通用 ImageFolder 支持按类名映射 split，要求独立 `train/`、`test/` 目录；CUB 原档需依据 `train_test_split.txt` 先做安全目录映射。普通训练/发现 CLI 可选 ImageFolder，但 A 线 known-only teacher/student runner 仍是 CIFAR-100 专用。更关键的是，原 student training loop 会将 discovery batch 中 `is_known/raw_label` 用于每 epoch 的 candidate recall、novel per-class recall 统计；虽然这些标签未入 loss/optimizer，但写进 history 会暴露未封存标签反馈。已新增默认封存行为：`train_student` 默认使用 `TwoViewDataset(include_metadata=False)`，训练器只收到 discovery 图像视图，标签派生诊断输出为 null；显式 `--allow-discovery-label-diagnostics` 才开放 metadata，并标注会破坏 sealed-label。损失、候选/梯度路径未改。回溯本机 20 个含 discovery loss 的 A 线 train history，没有发现非零 known/unknown 派生指标或非空按类召回统计；范围仅限本机匹配记录，不证明全部历史/他机情况。新增专项测试；`tests/test_core_behaviors.py tests/test_classification_view_consistency.py tests/test_discovery_label_isolation.py` 共 `349 passed`（1 条既有 tensor-to-scalar warning），py_compile 与 `git diff --check` 通过。未读取 CIFAR 图像/标签、checkpoint 或 monitor；未建 split、训练、推理、提交或推送。CUB 未完整下载；续传片段仍不可解包。详见 [`cub_external_source_accessibility_20261207.md`](docs/team_a_representation/cub_external_source_accessibility_20261207.md)。
+
+### 2026-12-07：Stanford Dogs 数据完整性与 novel 标签屏蔽 dry-run
+
+新增独立只读审计器 `scripts/audit_stanford_dogs_dataset.py`，核对用户本地 Stanford Dogs 官方 MAT 清单、目录/标注映射和图像可读性，并对候选 known/novel train view 执行标签屏蔽断言。结果：120 类、20,580 张图；官方 train/test 分别 12,000/8,580，互斥并覆盖全量；MAT 标签与 synset 目录一致；所有图片可读、标注齐全；train 每类 100 张，test 每类 48–152 张。为延续本项目 CIFAR-100 60/40 类别比例，seed 20261207 生成 72 known/48 novel draft（partition digest `E47372C57D3C3B8CA0039F4A9990868521D5BB0BC4FAA54BD2386451DDF45BA0`）；纯 dry-run 中训练清单被视作 7,200 known-label 与 4,800 novel-label-masked 行。该类别划分仍是 draft，不是已冻结实验 split；没有加载模型、构造 test Dataset、训练或推理。官方 Stanford 页面说明图片来自 ImageNet，但未找到明确独立的 Stanford Dogs 图片许可条款；许可仍是正式实验前置门，且为避免预训练来源重叠，若获准开展应考虑 from-scratch。
+
+继续新增隔离 `StanfordDogsImageView`：`hidden` 视图每条只返回图像；`known_train` 仅返回 known 连续标签；`evaluation` 只允许在官方 test list 显式读取。审计器与视图测试共 `13 passed`，py_compile 及 `git diff --check` 通过。完整限制见 [`stanford_dogs_dataset_dryrun_20261207.md`](docs/team_a_representation/stanford_dogs_dataset_dryrun_20261207.md)；机器 JSON 在 gitignored `analysis/stanford_dogs_dataset_audit_20261207.json`。本阶段只新增隔离审计/视图代码与记录，不改 CIFAR runner、不接入正式训练、不提交或推送。
+
+### 2026-12-09：Stanford Dogs 精确内容重复审计与安全子集规则
+
+继续只读 Stanford Dogs 清单与图片 bytes，未训练或推理。发现官方 train/test 的路径互斥不等于图像内容独立：train 内有 40 条、test 内有 12 条额外 exact-byte 副本；train/test 共享 37 组内容，其中 14 组跨犬种标签，候选 72/48 known/novel 类划分中有 8 组跨角色。新增 `exact_content_safe_partition`：移除跨犬种同内容组，单类副本只留一个，test 额外移除所有与原 train 有内容重合的条目。清洗后保留 train/test `11,931/8,523` 图，并断言精确 hash 交集为零；不能据此排除视觉近重复。专项审计/视图测试 `15 passed`，编译和 `git diff --check` 通过。该规则仍是 draft 协议，不是正式 split 或训练结果；未改 CIFAR runner，未提交或推送。详见 [`stanford_dogs_dataset_dryrun_20261207.md`](docs/team_a_representation/stanford_dogs_dataset_dryrun_20261207.md)。
+
+### 2026-12-09：Stanford Dogs draft manifest 与 sealed role 构造
+
+在 seed `20261207` 候选划分上生成 `splits/stanford_dogs/draft_20261209_manifest.json`，保存 safe train/test 路径、known/novel 类、官方 MAT 与代码 SHA-256、角色路径 digest。safe train/test 为 `11,931/8,523`；known 类每类分层 fit/selection/calibration=`5,732/720/720`（selection/calibration 每类各 10，fit 每类 76–80）。从 fit pool 每类近似对半得到 student known-labeled `2,858`（每类 38–40）；剩余 `2,874` known-unlabeled 与 `4,759` novel-unlabeled 合为仅含路径的 hidden pool `7,633`。最终评价部分只存安全 test 路径，不带标签。
+
+新增 manifest 完整性验证和 `StanfordDogsImageView(paths=...)` 的路径白名单；真实图像 smoke 分别从 known/hidden view 解码一张 RGB 图。torch `2.14.0+cu126`、RTX 4060 Laptop `8 GB`。专项测试 `18 passed`，编译及 `git diff --check` 通过。代码审计确认 strict A-line teacher/student runner 目前仅支持 CIFAR-100；Dogs 需要独立 runner。Stanford/ImageNet 许可仍待核实，且来源重叠要求 from-scratch；当前只验证数据读取，未跑模型、未访问终测标签。完整协议与限制见 [`stanford_dogs_dataset_dryrun_20261207.md`](docs/team_a_representation/stanford_dogs_dataset_dryrun_20261207.md)。未提交或推送。
+
+### 2026-12-09：不确定性知识蒸馏证据对齐审计
+
+按开题“基于不确定性知识蒸馏的新类发现方法”收紧 A 线主张，逐项对齐代码机制与既有完整发现结果。结论：learned confidence/error head 是已知标签监督的风险代理，MC dropout mutual information 是当前模型随机 dropout 路径下的 epistemic 估计，predictive entropy 混合多种不确定性；full-KL `exp(-u)` 与 uncertainty-gated DKD 均确实改变过 KD 权重并产生学生更新，但尚未在拒识、known utility、候选质量、Auto-K 与聚类结果上稳定共同改善。旧 CIFAR test 已在项目历史中重复使用，semantic-hard seeds 的图像角色也大量重叠，不适合继续选方法或冒充独立确认性重复。
+
+### 2026-12-10：uncertainty estimator 去重与设计精度探针
+
+停止继续扫描 `exp(-u)`、MC 次数或 UA-DKD 系数。新增 estimator qualification 协议草案，限定为尚未对 max-softmax error baseline 做统一配对资格比较的 MC epistemic / predictive entropy；learned uncertainty head 不再列为新实验候选。其四个既有 known-validation 对比（seeds 2173/2176/2180/2181）AUROC 均低于 baseline `2.56–6.86 pp`，只作为内部去重/停线证据，不作总体显著性结论。门槛只资格化 known-only 错误风险信号，不证明对学生或 novel classes 有因果蒸馏价值。历史 JSON 没有逐样本 paired scores；因此只在已有 seed 2173/2176 冻结 teacher 的 known-validation 上做设计精度探针：每 teacher 三个 MC RNG seed、每次 4-pass，按类别及类内图像两层 bootstrap 500 次，只输出宽度/波动，不报告增益方向。3,000-row 的平均中央 90% paired-AUROC bootstrap 宽度为 MI `0.0358–0.0359`、predictive entropy `0.0127–0.0130`；三次 MC realization 的 paired-delta SD 为 MI `0.0057/0.0122`、predictive entropy `0.0020/0.0011`。这些验证集参与过 checkpoint selection，且 MC-seed 方差仅由三次重复估计，不能作为资格结论。形成一个 CIFAR 内部筛选的角色预算候选：每类 `fit/selection/calibration/qualification=400/25/25/50`，合计 `24k/1.5k/1.5k/3k`；teacher fit 比既有 450/class 少 `11.1%`，且该预算尚未通过精度论证。MC 主比较固定为现有 KD 路径的 mean-logit 预测错误与 max-softmax-error 基线，4-pass MC mutual information/predictive entropy；不搜索 MC 次数。通用 `build_data_bundle` 会构造 unknown/test 对象，未来 runner 必须避免调用并从 role manifest 只读已知角色。草案仍未注册：最小效应、样本量/区间精度论证及数据来源资格尚未闭合；CIFAR 只能考虑内部筛选级别，Stanford Dogs 仍待许可/来源审查。该设计不等同于 12 月 6 日已暂停的固定 teacher recipe eligibility gate，不复用其样本量/阈值。详见 [`uncertainty_kd_evidence_alignment_20261209.md`](docs/team_a_representation/uncertainty_kd_evidence_alignment_20261209.md) 与 [`uncertainty_estimator_qualification_protocol_draft_20261209.md`](docs/team_a_representation/uncertainty_estimator_qualification_protocol_draft_20261209.md)。本次只审阅 known-only checkpoint/config 和两个已知验证集并进行只读推理；未构造/迭代 unknown pool、novel/test dataset，未训练、建 split、更改默认参数、提交或推送。
+
+### 2026-12-10：估计器资格筛选预算曲线与推断目标修订
+
+在已知验证图像上继续做只读精度规划，比较每类 `10/20/25/40/50/75/100` 行预算，固定 4-pass MC、三个 RNG realization；每个预算用分层有放回重采样 300–400 次。纠正了先前两个易混的方差目标：主 estimand 若是当前 split 固定的 60 个 known classes，应固定类别、仅重采样每类图像；类别与图像一起重采样只作为类间异质性敏感性指标，不将类别视作 CIFAR 任意类的随机总体。旧 validation 每类部分只有 39 行，目标大于可用数时明确用有放回抽样。
+
+50/class（3,000 rows）固定类别的平均中央 90% paired-AUROC 区间宽度：MI `0.0227–0.0229`、predictive entropy `0.0082–0.0089`；100/class 约 `0.0155–0.0169/0.0058–0.0060`。两层类别+图像重采样下，50/class 约 `0.0349–0.0353/0.0128–0.0141`，100/class 仍约 `0.0318–0.0325/0.0116–0.0131`，说明每类继续加图不能消除固定 60 类之间的差异。数值只作旧验证集规划探针，checkpoint 参与过 selection，且 MC seed 仅 3 次；不能作为资格结论、正式覆盖率或功效证明，也未用于选择哪一分数效果更好。资格协议现规定固定类别的图像 bootstrap 为主、类别+图像 bootstrap 为敏感性分析；`400/25/25/50` 候选 role budget 仍未闭合（selection 仅 25/class 的 checkpoint 选择稳定性待审），最小 AUROC 有意义增益与角色分配精度目标仍待论证。本次只访问 CIFAR 已知训练来源中的已知验证角色和 known labels；未实例化/迭代 unknown/test，未训练、建 split、改默认、提交或推送。详见 qualification protocol 与 evidence alignment。
+
+### 2026-12-10：GCD 主线 RCA 置信度蒸馏候选审查
+
+为回到开题主线，定向审读 ICML 2026 *Reliable Confidence Alignment for Generalized Category Discovery*（RCA）全文及本地 mixed-pool student 入口。RCA 以已知标签 Dirichlet evidence anchor（RAC）稳定 old-class 置信度，再对 mixed unlabeled 两视图做 Dirichlet 均值 KL + 二阶浓度 KL（CCA）。论文 CIFAR-100 SimGCD 的 `All/Old/New` 从 `79.4/78.4/81.6` 提高到 `82.9/83.2/82.2`；但原方法使用已知+新类总类别数作为分类输出，标准 CIFAR100 设置为 80 known / 100 total，与本项目中期“不输入 novel K、由 Auto-K 估计类别数”的硬边界冲突，不能照搬作主结果。
+
+本地 `train_student` 已支持 mixed discovery loader 和标签屏蔽的双视图；`alpha_discovery_known_consistency` 已实现 EMA/teacher 高置信同类锚点的第一阶伪标签一致性，说明 RCA 的一阶部分有相邻既有功能。当前 `UKDNet` 只有 K-known logits、scalar uncertainty 及独立 rejection 分支，没有 per-class evidence/Dirichlet concentration 或二阶 distribution KL；完整 RCA 需要新建 evidential head/loss。进一步适配为 `K_known + pooled unknown` 可避免提供 novel 总类数，但不再是原论文方法，且 pooled unknown 可能掩盖类内新类结构；需先把未知质量与 Auto-K 特征聚类的职责定义清楚。
+
+当前保留为主线候选，不做前置 teacher-error 资格审计，也不立即改代码/训练。下一阶段应形成单一 K-free evidential transfer 合同：明确已知类 evidence 与 pooled novelty mass、哪些 mixed-pool 样本参与跨视图蒸馏、如何防止 novel rows 被压入 known classes，并与现有 known consistency/ rejection losses 去重；随后才决定是否写独立 runner。官方 PMLR 论文页未提供算法代码入口，GitHub 精确标题仓库搜索为 0；本次未找到可复核作者实现，故不能声称 faithful reproduction。论文训练预算为 DINO ViT-B/16、仅微调末 block、batch 128、200 epochs，不能直接外推到本地 CIFAR ResNet/Auto-K 管线。方法和接口边界见 [`reliable_confidence_alignment_mainline_screen_20261210.md`](docs/team_a_representation/reliable_confidence_alignment_mainline_screen_20261210.md)。本阶段只读论文和本地代码/协议，未访问图像/标签、生成 split、改训练代码或参数、训练、提交或推送。
+
+### 2026-12-10：Auto-K 执行门控与真实新类数解耦
+
+快速复核 `run_discovery` 发现：`cluster_k="auto"` 的候选评分/最终聚类器本身只使用候选特征几何，但两个聚类执行门控都额外要求 `num_novel > 0`。该条件不会改变 Auto-K 选出的 K，却会让真实新类数为 0/未提供时直接跳过 Auto-K，令接口仍对 oracle 元数据存在隐性依赖。已把门控改为候选池样本数大于 1；`num_novel` 在 API 中改为可选，只有显式 `cluster_k="oracle"` 时才要求正值并用于 oracle K；主训练评估路径在 `cluster_k="auto"` 时传 `None`。新增合成回归测试：相同输入在省略真实新类数时仍可完成 Auto-K，且与传入 `num_novel=2` 时 K 和逐样本预测一致。最终聚焦测试合计 `34 passed`，含既有退化分区测试触发的 sklearn `ConvergenceWarning`；编译和 `git diff --check` 通过。这里只改 Auto-K 执行门及回归测试，不启动训练，不触碰图像/真实 split 或未知标签，也未提交/推送。RCA 去重审计细节见对应主线候选文档的后续接口核查节。
+
+### 2026-12-10：Auto-K 聚类特征的预设 K 边界
+
+沿上项继续追查 K-free 特征链：虽然 Auto-K selector 不读 `num_novel`，但 `cluster_feature=novel/novel_pca/unified/unified_pca` 读取 `NovelPrototypeHead` 产生的概率向量，而该头在构造时以预设 novel 类数决定输出宽度。因此这些特征仍可能把预设 K 注入 Auto-K 几何输入，不符合中期“novel K 由 Auto-K 估计”的主协议。已在 `run_discovery` API 与 `discover` CLI 入口拒绝 `cluster_k=auto` 和这四种 head-derived 特征的组合，并给出替代特征提示；显式 oracle-K 诊断组合不受该 guard 影响。添加参数化回归测试覆盖 `novel` 与 `unified_pca` 拒绝；CLI 测试确认在加载数据前报错；上一条 label-isolation 测试继续证明普通投影/特征 Auto-K 可在不提供真实 K 下运行。验证：三个聚焦测试文件 `22 passed`，再加 CLI 入口回归共 `23 passed`，仅有既有退化聚类 warning；DiscoveryReport/AutoClusterSelection 过滤测试另 `11 passed`。编译和 `git diff --check` 通过。本次仅 synthetic/unit tests，无模型训练、无真实图像或标签读取、无提交/推送。
+
+### 2026-12-10：普通聚类表示的训练来源 K-free 审计
+
+追查 `feature/projection/structure` 从构造到训练：UKDNet 的 backbone feature 与 projection 维度由 backbone/`proj_dim` 决定；structure projector 的维度由独立 `structure_feature_dim` 决定，已知分类器及 structure supervised-contrastive 目标使用 known 类标签，没有 novel K 维度。例外是可选 `--joint-discovery`：`NovelPrototypeHead` 用 `joint_num_novel` 建立固定数量原型，联合 discovery 目标回传到共享 student encoder；其影响可能进入 feature/projection/structure，因此不能因换成非 head 特征而称为 K-free。训练 checkpoint 保存 `joint_novel_head`，现已在 discover 加载 checkpoint 后增加来源 guard：Auto-K 遇到非空 joint head 报错；oracle-K 诊断仍可运行。helper 回归测试验证两种路径，完整 label-isolation 文件现 `11 passed`；编译和 diff 检查通过。
+
+来源限制：这只能识别本仓库按当前保存格式写出的 joint-head checkpoint。无该字段的旧/外部 checkpoint 并不能由特征维数本身证明训练时没有 novel-K 监督；应结合其训练配置/实验记录核查。当前改动没有把 `structure` 默认切为主特征，也没有声称任何既有 checkpoint 自动通过来源资格；没有训练、读取真实数据、提交或推送。
+
+继续审计 `runs/` 下 JSON 配置，交叉匹配 Auto-K discovery 的 checkpoint 路径与训练配置（包含 epoch checkpoint）。963 份 student config 中 913 份显式 `joint_discovery=false`、49 份 true、1 份缺 key。1,483 份 discovery config 中 1,394 份 Auto-K；其中 1,365 份可匹配来源：1,335 份 false、30 份 true；29 份 unresolved。30 个 joint Auto-K 均选 `projection_pca`，证明 head-derived feature guard 单独不够；这些结果不属于当前 K-free 主协议。
+
+新 student 最终与 epoch checkpoint 内嵌 `training_provenance`；旧 checkpoint 回退读取同目录 student config。Auto-K 仅在 checkpoint 元数据或训练 config 显式标出 `joint_discovery=false` 时运行，joint 或来源缺失均拒绝；oracle 保留作历史诊断。配置追溯计数、失败关闭规则及限制见 [`auto_k_checkpoint_provenance_audit_20261210.md`](docs/team_a_representation/auto_k_checkpoint_provenance_audit_20261210.md)。
+
+### 2026-12-10：Auto-K 候选池的 novel-head 分数泄漏边界
+
+审计拒识分数到聚类候选池的数据流后发现：仅禁用 `novel/unified` head-derived 聚类特征不够，`novel_msp`、`novel_entropy`、`unified_novel_mass` 等分数会在聚类前改变候选样本；`score_mode=auto` 或自动校准在挂载外部 novel head 时也会把这些 K-shaped 分数纳入比较。新增 K-free 输入校验：Auto-K 拒绝 head-derived 分数，且不允许外部 novel head 参与 Auto-K 自动 score selection/calibration；known-only score 与普通聚类特征路径仍可用。直接 `run_discovery` API 也拒绝 head-derived score，避免 CLI 之外绕过。合成测试覆盖五类 head score，确认 auto-score 与 auto-calibration CLI 组合在数据构造前失败；另验证改变 novel raw-label identity 不会改变 Auto-K 所选 K 和预测。`tests/test_discovery_label_isolation.py` `23 passed`，Auto-K 三文件聚焦 suite `30 passed`（1 条既有 sklearn warning），完整 `tests/test_core_behaviors.py` `338 passed`（1 条既有 tensor-scalar warning），编译和 `git diff --check` 通过。未训练、未读取真实图像/标签、未提交或推送。

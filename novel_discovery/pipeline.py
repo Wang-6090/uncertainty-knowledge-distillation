@@ -1598,6 +1598,7 @@ def train_one_epoch_teacher(
     mixup_torch_generator=None,
     ema_model=None,
     ema_decay: float = 0.99,
+    audit_ce_encoder_gradient_first_batch: bool = False,
 ):
     mixup_alpha = float(mixup_alpha)
     if not math.isfinite(mixup_alpha) or mixup_alpha < 0.0:
@@ -1658,6 +1659,7 @@ def train_one_epoch_teacher(
     proxy_anchor_meter = AverageMeter()
     hard_proxy_margin_meter = AverageMeter()
     reciprocal_meter = AverageMeter()
+    ce_encoder_gradient_norm_first_batch = None
     for batch in tqdm(loader, desc="teacher-train", leave=False):
         images, labels, raw_labels, is_known, _ = batch
         images = images.to(device)
@@ -1785,6 +1787,11 @@ def train_one_epoch_teacher(
             + alpha_hard_proxy_margin * loss_hard_proxy_margin
             + alpha_reciprocal * loss_reciprocal
         )
+        if audit_ce_encoder_gradient_first_batch and ce_encoder_gradient_norm_first_batch is None:
+            gradient = compute_parameter_gradient_diagnostics(
+                {"ce": loss_ce}, model.encoder.parameters()
+            )
+            ce_encoder_gradient_norm_first_batch = gradient["grad_norm_ce"]
         optimizer.zero_grad()
         loss.backward()
         optimizer.step()
@@ -1831,6 +1838,10 @@ def train_one_epoch_teacher(
         "hard_proxy_margin": hard_proxy_margin_meter.avg,
         "reciprocal": reciprocal_meter.avg,
     }
+    if audit_ce_encoder_gradient_first_batch:
+        stats["ce_encoder_gradient_norm_first_batch"] = float(
+            ce_encoder_gradient_norm_first_batch or 0.0
+        )
     return stats
 
 
@@ -1871,6 +1882,20 @@ def teacher_kd_uncertainty(
         uncertainty / outputs["logits"].new_tensor(normalizer).log()
     ).clamp(0.0, 1.0)
     return outputs, logits, uncertainty
+
+
+def unpack_discovery_training_batch(batch, allow_label_diagnostics: bool = False):
+    """Return paired views and, only when requested, hidden diagnostic labels."""
+    if len(batch) == 2:
+        return batch[0], batch[1], None, None
+    if len(batch) != 5:
+        raise ValueError(
+            "discovery training batches must contain either two views "
+            "or two views plus three metadata fields"
+        )
+    if not allow_label_diagnostics:
+        return batch[0], batch[1], None, None
+    return batch[0], batch[1], batch[3], batch[4]
 
 
 def train_one_epoch_student(
@@ -1950,6 +1975,8 @@ def train_one_epoch_student(
     kd_quality_power: float = 1.0,
     kd_quality_weight_mode: str = "mean_normalized",
     audit_loss_gradients: bool = False,
+    audit_ce_encoder_gradient_first_batch: bool = False,
+    allow_discovery_label_diagnostics: bool = False,
     rejection_gradient_conflict_mode: str = "off",
     discovery_loader=None,
     alpha_discovery: float = 0.0,
@@ -2305,6 +2332,7 @@ def train_one_epoch_student(
     rejection_gradient_componentwise_projection_sums = {}
     rejection_gradient_componentwise_active_terms_sum = 0
     encoder_parameters = list(student.encoder.parameters()) if audit_loss_gradients else []
+    ce_encoder_gradient_norm_first_batch = None
     classifier_parameters = (
         list(student.classifier.parameters()) if audit_loss_gradients else []
     )
@@ -3055,16 +3083,15 @@ def train_one_epoch_student(
                 discovery_images = next(discovery_iter)
             discovery_is_known = None
             discovery_raw_labels = None
-            if len(discovery_images) == 2:
-                first_view, second_view = discovery_images
-            else:
-                (
-                    first_view,
-                    second_view,
-                    _discovery_labels,
-                    discovery_raw_labels,
-                    discovery_is_known,
-                ) = discovery_images
+            (
+                first_view,
+                second_view,
+                discovery_raw_labels,
+                discovery_is_known,
+            ) = unpack_discovery_training_batch(
+                discovery_images,
+                allow_label_diagnostics=allow_discovery_label_diagnostics,
+            )
             first_view = first_view.to(device)
             second_view = second_view.to(device)
             first_out = student(first_view)
@@ -5275,6 +5302,12 @@ def train_one_epoch_student(
             gradient_audit_batches += 1
             for name, value in gradient_diagnostics.items():
                 gradient_audit_sums[name] = gradient_audit_sums.get(name, 0.0) + value
+        if audit_ce_encoder_gradient_first_batch and ce_encoder_gradient_norm_first_batch is None:
+            first_batch_encoder_parameters = list(student.encoder.parameters())
+            first_batch_gradient = compute_parameter_gradient_diagnostics(
+                {"ce": loss_ce}, first_batch_encoder_parameters
+            )
+            ce_encoder_gradient_norm_first_batch = first_batch_gradient["grad_norm_ce"]
         classifier_before_step = (
             [parameter.detach().clone() for parameter in classifier_parameters]
             if audit_loss_gradients
@@ -5805,17 +5838,25 @@ def train_one_epoch_student(
         "discovery_known_anchor_ratio": discovery_known_anchor_ratio_meter.avg,
         "discovery_known_anchor_known_fraction": (
             discovery_known_anchor_known_fraction_meter.avg
+            if allow_discovery_label_diagnostics
+            else None
         ),
         "feature_candidate_ratio": feature_candidate_ratio_meter.avg,
         "feature_candidate_weight_mean": feature_candidate_weight_mean_meter.avg,
         "feature_candidate_known_fraction": (
             feature_candidate_known_fraction_meter.avg
+            if allow_discovery_label_diagnostics
+            else None
         ),
         "feature_candidate_unknown_recall": (
             feature_candidate_unknown_recall_meter.avg
+            if allow_discovery_label_diagnostics
+            else None
         ),
         "feature_candidate_known_selection_rate": (
             feature_candidate_known_selection_rate_meter.avg
+            if allow_discovery_label_diagnostics
+            else None
         ),
         "feature_candidate_novel_recall_by_raw_label": {
             raw_label: {
@@ -5827,7 +5868,7 @@ def train_one_epoch_student(
                 ),
             }
             for raw_label in sorted(feature_candidate_novel_total_by_raw_label, key=int)
-        },
+        } if allow_discovery_label_diagnostics else None,
         "feature_candidate_novel_recall_summary": {
             "classes": int(len(feature_candidate_novel_total_by_raw_label)),
             "min": float(
@@ -5858,7 +5899,8 @@ def train_one_epoch_student(
                     for key in feature_candidate_novel_total_by_raw_label
                 )
             ),
-        },
+        } if allow_discovery_label_diagnostics else None,
+        "discovery_label_diagnostics_enabled": bool(allow_discovery_label_diagnostics),
         "feature_candidate_view_agreement": (
             feature_candidate_view_agreement_meter.avg
         ),
@@ -5909,6 +5951,10 @@ def train_one_epoch_student(
         stats["student_classifier_update_norm"] = student_classifier_update_meter.avg
         for name, total in gradient_audit_sums.items():
             stats[f"gradient_audit_{name}"] = total / max(gradient_audit_batches, 1)
+    if audit_ce_encoder_gradient_first_batch:
+        stats["ce_encoder_gradient_norm_first_batch"] = float(
+            ce_encoder_gradient_norm_first_batch or 0.0
+        )
     stats["rejection_gradient_conflict_mode"] = rejection_gradient_conflict_mode
     stats["rejection_gradient_conflict_rate"] = (
         rejection_gradient_conflict_batches / max(rejection_gradient_conflict_total_batches, 1)
@@ -5970,6 +6016,7 @@ def evaluate_representation_geometry(model, loader, device, num_classes: int):
     was_training = model.training
     model.eval()
     feature_chunks = []
+    raw_feature_chunks = []
     label_chunks = []
     try:
         for batch in loader:
@@ -5977,7 +6024,9 @@ def evaluate_representation_geometry(model, loader, device, num_classes: int):
             outputs = model(images)
             valid = (labels >= 0) & (labels < int(num_classes))
             if valid.any():
-                feature_chunks.append(F.normalize(outputs["features"][valid].float(), dim=-1).cpu())
+                raw_features = outputs["features"][valid].float()
+                raw_feature_chunks.append(raw_features.cpu())
+                feature_chunks.append(F.normalize(raw_features, dim=-1).cpu())
                 label_chunks.append(labels[valid].cpu())
     finally:
         model.train(was_training)
@@ -5985,12 +6034,30 @@ def evaluate_representation_geometry(model, loader, device, num_classes: int):
     if not feature_chunks:
         return {
             "geometry_samples": 0,
+            "feature_finite": False,
+            "feature_raw_norm_mean": float("nan"),
+            "feature_raw_norm_max": float("nan"),
+            "feature_across_sample_std_mean": float("nan"),
+            "feature_is_collapsed": True,
             "feature_within_mean": float("nan"),
             "feature_within_q95": float("nan"),
             "nearest_center_distance": float("nan"),
             "center_margin": float("nan"),
         }
 
+    raw_features = torch.cat(raw_feature_chunks, dim=0)
+    feature_finite = bool(torch.isfinite(raw_features).all())
+    raw_norms = torch.linalg.vector_norm(raw_features, dim=1)
+    feature_raw_norm_mean = float(raw_norms.mean())
+    feature_raw_norm_max = float(raw_norms.max())
+    feature_across_sample_std_mean = float(
+        raw_features.std(dim=0, unbiased=False).mean()
+    )
+    feature_is_collapsed = (
+        not feature_finite
+        or feature_raw_norm_max <= 1e-8
+        or feature_across_sample_std_mean <= 1e-8
+    )
     features = torch.cat(feature_chunks, dim=0).numpy()
     labels = torch.cat(label_chunks, dim=0).numpy()
     centers = []
@@ -6019,6 +6086,11 @@ def evaluate_representation_geometry(model, loader, device, num_classes: int):
     within_q95 = float(np.quantile(within_distances, 0.95)) if within_distances else float("nan")
     return {
         "geometry_samples": int(len(features)),
+        "feature_finite": feature_finite,
+        "feature_raw_norm_mean": feature_raw_norm_mean,
+        "feature_raw_norm_max": feature_raw_norm_max,
+        "feature_across_sample_std_mean": feature_across_sample_std_mean,
+        "feature_is_collapsed": bool(feature_is_collapsed),
         "feature_within_mean": within_mean,
         "feature_within_q95": within_q95,
         "nearest_center_distance": nearest_center_distance,
@@ -9488,10 +9560,58 @@ def estimate_num_clusters(
     return selected
 
 
+K_FREE_AUTO_K_HEAD_FEATURES = frozenset(
+    {"novel", "novel_pca", "unified", "unified_pca"}
+)
+K_FREE_AUTO_K_HEAD_SCORE_MODES = frozenset(
+    {
+        "novel_msp",
+        "novel_entropy",
+        "unified_novel_mass",
+        "classwise_unified_novel_mass",
+        "normalized_unified_novel_mass_entropy",
+    }
+)
+
+
+def validate_k_free_auto_k_inputs(
+    cluster_k: int | str,
+    score_mode: str,
+    cluster_feature: str,
+    *,
+    external_novel_head: bool = False,
+    auto_calibrate_score: bool = False,
+):
+    """Reject novel-K-shaped signals from K-free Auto-K inputs."""
+    if cluster_k != "auto":
+        return
+    if cluster_feature in K_FREE_AUTO_K_HEAD_FEATURES:
+        raise ValueError(
+            "K-free Auto-K cannot use novel/unified head probabilities as "
+            "clustering features because the head output dimension may encode "
+            "a preset novel-class count; use feature/projection/structure "
+            "features instead"
+        )
+    if score_mode in K_FREE_AUTO_K_HEAD_SCORE_MODES:
+        raise ValueError(
+            "K-free Auto-K cannot use novel-head-derived score modes because "
+            "their output dimension or unified novel mass may encode a preset "
+            "novel-class count; use a known-only score"
+        )
+    if external_novel_head and (
+        score_mode == "auto" or auto_calibrate_score
+    ):
+        raise ValueError(
+            "K-free Auto-K cannot automatically select a discovery score "
+            "while an external novel head is attached; it would allow a "
+            "preset-K head to alter candidate-pool selection"
+        )
+
+
 def run_discovery(
     outputs: Dict[str, np.ndarray],
     threshold: float,
-    num_novel: int,
+    num_novel: int | None = None,
     prototypes: np.ndarray | None = None,
     score_mode: str = "full",
     normalization: Dict[str, Dict[str, float]] | None = None,
@@ -9518,6 +9638,7 @@ def run_discovery(
     raw_score_override: np.ndarray | None = None,
     boundary_mask_override: np.ndarray | None = None,
 ):
+    validate_k_free_auto_k_inputs(cluster_k, score_mode, cluster_feature)
     entropy = outputs["entropy"]
     epistemic = outputs["epistemic"]
     aleatoric = outputs["aleatoric"]
@@ -9786,7 +9907,15 @@ def run_discovery(
 
     add_oracle_report("cluster_all_unknown_oracle", ~known_mask)
     add_oracle_report("cluster_candidate_unknown_oracle", novel_mask & ~known_mask)
-    if cluster_mask.sum() > 1 and num_novel > 0:
+    # Auto-K is a label-free decision and must not be gated by the true novel
+    # class count.  Keep the count only for the explicit oracle diagnostic.
+    oracle_count_available = num_novel is not None and int(num_novel) > 0
+    if cluster_k == "oracle" and num_novel is not None and int(num_novel) < 0:
+        raise ValueError("num_novel must be non-negative when supplied")
+    should_cluster = cluster_mask.sum() > 1 and (
+        cluster_k != "oracle" or oracle_count_available
+    )
+    if should_cluster:
         raw_novel_features = np.asarray(raw_cluster_features[cluster_mask], dtype=np.float32)
         novel_features = (
             prepare_cluster_features(
@@ -9800,7 +9929,7 @@ def run_discovery(
         )
         novel_true = outputs["raw_labels"][cluster_mask]
         selected_cluster_k = (
-            min(num_novel, len(novel_features))
+            min(int(num_novel), len(novel_features))
             if cluster_k == "oracle"
             else None
         )
@@ -9924,7 +10053,7 @@ def run_discovery(
         "candidate_purification": purification,
         "cluster_candidate_mode": cluster_candidate_mode,
     }
-    if cluster_mask.sum() > 1 and num_novel > 0:
+    if should_cluster:
         pred_cluster = np.full(len(score), -1, dtype=np.int64)
         if selected_cluster_predictions is None:
             # Defensive fallback for an unusual short-candidate path.

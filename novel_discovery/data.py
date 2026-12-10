@@ -532,6 +532,45 @@ def split_known_indices(
     return train_indices, val_indices
 
 
+def split_known_train_selection_monitor_indices(
+    labels: Sequence[int],
+    seed: int,
+    selection_fraction_of_holdout: float = 0.5,
+):
+    """Make disjoint, class-stratified train/selection/sealed-monitor indices.
+
+    The first split reserves 10% of the labeled-known source set. That held-out
+    portion is split equally by class into checkpoint-selection and monitor
+    rows. With CIFAR-100's 500 train images per known class, this yields the
+    registered 450/25/25 allocation while preserving the historical 90/10
+    train-vs-held-out budget.
+    """
+    values = [int(label) for label in labels]
+    if not values:
+        raise ValueError("labels must be non-empty for a stratified role split")
+    fraction = float(selection_fraction_of_holdout)
+    if not 0.0 < fraction < 1.0:
+        raise ValueError("selection_fraction_of_holdout must be in (0, 1)")
+    train_indices, heldout_indices = split_known_indices(
+        len(values), val_ratio=0.1, seed=int(seed), labels=values
+    )
+    heldout_labels = [values[index] for index in heldout_indices]
+    selection_local, monitor_local = split_known_indices(
+        len(heldout_indices),
+        val_ratio=1.0 - fraction,
+        seed=int(seed) + 1,
+        labels=heldout_labels,
+    )
+    selection_indices = [heldout_indices[index] for index in selection_local]
+    monitor_indices = [heldout_indices[index] for index in monitor_local]
+    role_sets = [set(train_indices), set(selection_indices), set(monitor_indices)]
+    if any(role_sets[i] & role_sets[j] for i in range(3) for j in range(i + 1, 3)):
+        raise RuntimeError("known role split produced overlapping source indices")
+    if set.union(*role_sets) != set(range(len(values))):
+        raise RuntimeError("known role split did not cover the full source set")
+    return train_indices, selection_indices, monitor_indices
+
+
 def limit_dataset(
     dataset: Dataset,
     max_items: int | None,
