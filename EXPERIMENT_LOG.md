@@ -1,5 +1,13 @@
 # 基于不确定性知识蒸馏的新类发现方法
 
+## 2026-12-10：Auto-K 历史来源计数和结果级复核更正
+
+将历史 checkpoint 路径本地化，并用 `scripts/audit_auto_k_historical_eligibility.py` 重新统计后，1,394 份 Auto-K 配置对应来源为：1,340 份显式 `joint_discovery=false`、28 份 true、18 份旧训练配置缺少 flag、8 份无法匹配训练配置。此结果未能复现先前记录的 1,335/30/29，原因尚未查明；前一统计暂不引用。1,394 份均有 discovery/calibration 报告，其中 480 份报告写出整数 K：445 份来源 false、18 份 true、14 份缺 flag、3 份无训练配置。445 份 false-source K 输出有 1 份明确使用开放验证标签自动选分，只能作 diagnostic-only；其余最多 444 份需继续核对协议与指标。发现的 8 份外部 novel-head 配置中，6 份来源明确为 joint、2 份来源 unresolved；全部使用 known-only 显式 score，未发现 novel-head 派生分数模式。该脚本只读 JSON 配置和报告，不加载权重、原始标签或图像，不改写结果、不训练。
+
+## 2026-12-10：Auto-K 历史候选分数边界影响复核
+
+对本地 1,394 份 `cluster_k=auto` discovery 配置复查候选分数与聚类特征：未发现 novel/unified head-derived score mode，也未发现直接使用 novel/unified head 输出作为聚类特征。8 份挂载外部 novel head 的配置均明确使用 `normalized_entropy_min_class_knn`，但它们属于 joint-pilot 来源，仍按 checkpoint provenance 规则排除。2 份 `score_mode=auto` 配置中，`openval_local_support_s123_auto` 的报告确认基于 open-validation 已知/未知标签选出分数，归为 diagnostic-only；另 1 份自动选分配置缺少足够报告，列为 unresolved。故不能把此前所有 Auto-K 工作判为错误；30 个 joint 来源结果、29 个未配对来源及自动选分记录需排除或降级，其余配置仍需逐结果核验，不能仅凭配置计数宣布合格。详细边界与计数见 [`auto_k_historical_score_boundary_recheck_20261210.md`](docs/team_a_representation/auto_k_historical_score_boundary_recheck_20261210.md)。本阶段仅读取配置和报告，没有加载权重、访问原始标签、修改旧结果或训练。
+
 ## 2026-12-07：CPF 上游数据角色/采样/恢复语义审计与真实双视图合成单步复核
 
 本阶段的目的，是确认 CPF-GCD 原型是否已达到“可以安全进入真实数据实验”的程度；只读检查固定上游提交 `e2e54c0677584483f6039bc9ac32ddd6b7d0211e` 的 CIFAR loader、采样器和训练保存路径，并在纯合成图片上验证此前新增的真实上游双视图变换是否能与 DINO/CPF/objective/SGD 串通。未读取 CIFAR、未产生 split、未启动正式训练，也未修改默认训练器。

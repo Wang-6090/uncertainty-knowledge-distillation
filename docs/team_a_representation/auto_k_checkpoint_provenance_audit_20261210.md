@@ -8,11 +8,17 @@
 
 - `train_student_config.json` 共 **963** 份：显式 `joint_discovery=false` 为 913 份，`true` 为 49 份；另 1 份缺少该键。
 - `discover_config.json` 共 **1,483** 份，其中 **1,394** 份采用 `cluster_k=auto`。
-- 按 `student_ckpt` 匹配训练目录（包括 `student_epoch_N.pt`）后，Auto-K 中 **1,365** 份有可配对训练配置：**1,335** 份显式非 joint、**30** 份 joint；剩余 **29** 份无法自动找到对应训练配置。
-- 这 30 份 joint Auto-K 均使用 `projection_pca`，证明“换成普通 projection 特征”不足以消除 novel-K 联合训练影响。它们只能作为探索/历史比较，不是当前 K-free 主协议结果。
-- 29 份来源 unresolved；另有一份训练配置缺失 `joint_discovery`，均不推断为 eligible。
+- 按 `student_ckpt` 路径映射到本地训练目录并要求显式来源标记后，1,394 份 Auto-K 配置中 **1,340** 份匹配到 `joint_discovery=false`，**28** 份为 `true`；另有 **18** 份只有缺少 `joint_discovery` 的旧 `config.json`，**8** 份找不到可识别的训练配置。这 26 份来源不明，均不推断为 eligible。
+- 这 28 份明确 joint Auto-K 使用普通 projection 特征，证明“换成普通 projection 特征”不足以消除 novel-K 联合训练影响。它们只能作为探索/历史比较，不是当前 K-free 主协议结果。
+- 18 份旧配置缺少 `joint_discovery`，另 8 份无法配对可识别的训练配置；两类都作为来源 unresolved 处理。
 
 以上是**配置追溯计数**，并非逐一读取旧 checkpoint 元数据。本次不反序列化数千个工件；未来新 checkpoint 将内嵌来源元数据。
+
+## 后续可复现路径复核（2026-12-10）
+
+使用 `scripts/audit_auto_k_historical_eligibility.py` 按本地化后的 `student_ckpt` 路径重新映射训练配置。脚本要求 `train_student_config.json` 显式给出 `joint_discovery`；若只有 `config.json`，仅在 `command=train_student` 时读取，并同样要求显式 flag。重算得到 1,340 份 false、28 份 true、18 份缺少 flag、8 份无可识别训练配置。该分类与本文件上文先前记录的 1,335 / 30 / 29 不一致；差异尚未解释，上文旧数字不应作为来源资格计数引用。
+
+脚本同时只读 discovery/calibration JSON：1,394 份都有两类报告，480 份写出整数聚类 K；其中 445 份来源显式 false、18 份来源 true、14 份缺 flag、3 份无训练配置。其余 901 份标记 clustering skipped，另有 13 份报告未写整数 K。false 来源的 K 结果中 1 份明确通过 open-validation 标签自动选分，应标为 diagnostic-only；其余 444 份仅是待核对协议和指标的上限，不等同于有效主结果。未读取标签数组或 checkpoint。
 
 ## 代码措施与测试
 
@@ -23,7 +29,7 @@
 
 ## 解释
 
-普通特征的维度不由 novel K 决定，但 checkpoint provenance 是额外必要条件。30 个可证实 joint 的 Auto-K 结果排除出主协议；29 个未映射项和缺失 flag 项维持 unresolved。本阶段只审配置，没有训练或访问真实数据。
+普通特征的维度不由 novel K 决定，但 checkpoint provenance 是额外必要条件。按当前可复现映射，28 个明确 joint 的 Auto-K 结果排除出主协议；26 个来源缺失或标记不足的结果维持 unresolved。本阶段只审配置，没有训练或访问真实数据。此前记录的来源分类与当前脚本不一致，须以复核结果为准并继续查清差异。
 
 ## 候选池打分的 novel-head 边界复核（2026-12-10）
 
