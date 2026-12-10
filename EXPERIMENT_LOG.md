@@ -1,5 +1,11 @@
 # 基于不确定性知识蒸馏的新类发现方法
 
+## 2026-12-11：K-free RCA 适配合同审查与实证准入门
+
+沿着 12/10 的历史 Auto-K 配对筛查，继续评估是否应马上开启 fresh-split 确认实验。回顾结果中 53 个配对单元、32 个 split-seed 块的变化方向不一致，不能支持重新搜索 scalar uncertainty-KD 权重。进一步对照 RCA 与本地 `alpha_discovery_known_consistency` 后，形成 K-free 适配合同草案：输出维度只能是 `K_known+1`（known 类加一个 pooled reject）；Dirichlet evidence 只表述 known-class 置信，reject 是独立 knownness 量；unknown/低置信样本不得被强制蒸馏到某个 known 类；新类划分仍由冻结后的普通表示和 Auto-K 完成。唯一待验证的新增机制应是已知 anchor 上的浓度二阶对齐，并与相同 anchor 上的 soft-logit KD 比较，避免把现有 hard pseudo-label consistency 改名重复。
+
+实证门仍未通过：本地 teacher 只有 logits 与 sigmoid 风险分数，没有可直接对齐的 Dirichlet concentration；现有 learned uncertainty 在 known teacher-error 比较中不优于简单置信基线，不能未经资格评估就充当浓度或 novel mass。还没有证明独立 knownness gate 能避免语义近邻 novel 样本混入 anchors。seed 2202 已用于 GCD 评估，seed 3407 已有实验记录；当前没有 provenance 文档确认未使用的 fresh split–teacher pair。Stanford Dogs 许可未核实，CUB 不完整。因此本阶段不实现 loss、不生成 seed 2203、不训练；先解决浓度目标来源、anchor-role 隔离与外部评估来源。完整方法合同和 gate 见 [`reliable_confidence_alignment_mainline_screen_20261210.md`](docs/team_a_representation/reliable_confidence_alignment_mainline_screen_20261210.md)。
+
 ## 2026-12-10：Auto-K 历史来源计数和结果级复核更正
 
 将历史 checkpoint 路径本地化，并用 `scripts/audit_auto_k_historical_eligibility.py` 重新统计后，1,394 份 Auto-K 配置对应来源为：1,340 份显式 `joint_discovery=false`、28 份 true、18 份旧训练配置缺少 flag、8 份无法匹配训练配置。此结果未能复现先前记录的 1,335/30/29，原因尚未查明；前一统计暂不引用。1,394 份均有 discovery/calibration 报告，其中 480 份报告写出整数 K：445 份来源 false、18 份 true、14 份缺 flag、3 份无训练配置。445 份 false-source K 输出有 1 份明确使用开放验证标签自动选分，只能作 diagnostic-only；其余最多 444 份需继续核对协议与指标。发现的 8 份外部 novel-head 配置中，6 份来源明确为 joint、2 份来源 unresolved；全部使用 known-only 显式 score，未发现 novel-head 派生分数模式。该脚本只读 JSON 配置和报告，不加载权重、原始标签或图像，不改写结果、不训练。

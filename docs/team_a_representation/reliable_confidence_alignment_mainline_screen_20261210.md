@@ -77,3 +77,22 @@ RCA 把主线问题从“如何更好地估计教师已知类错误”拉回到�
 对本地 `runs/` 中配置按 `student_ckpt` 路径做只读交叉索引：963 份 student configs 中 913 份显式 `joint_discovery=false`、49 份 true、1 份缺字段；1,483 份 discovery configs 中 1,394 份 Auto-K。1,365 份 Auto-K 可匹配来源，其中 1,335 份为 false、30 份为 true；剩余 29 份 unresolved。30 份 joint Auto-K 全部使用 `projection_pca`，这证实特征本身普通不代表训练来源合格。旧输出均不修改，30 份排除出 K-free 主协议，unresolved 项也不默认合格。
 
 代码现给新 student 最终和 epoch checkpoint 嵌入 `training_provenance`。Auto-K discover 检查该字段，或回退同目录 student training config；只有显式 false 放行。显式 true 及缺失/不可判定来源都失败关闭；oracle-K 可用于历史诊断但不得作为 K-free 结果。来源未知时在数据集构造前失败；更换未知类真实标签身份不会改变 Auto-K 的所选 K 与聚类预测。另阻断 novel-head 派生拒识分数直接用于 Auto-K，以及外部 novel head 参与 Auto-K 的自动打分选择。`tests/test_discovery_label_isolation.py` 23 passed，Auto-K 三文件聚焦 suite 30 passed（1 项既有 sklearn warning），完整 `tests/test_core_behaviors.py` 338 passed（1 项既有 tensor-scalar warning），编译、diff 检查通过。完整配置盘点见 [`auto_k_checkpoint_provenance_audit_20261210.md`](auto_k_checkpoint_provenance_audit_20261210.md)。
+
+## 历史 Auto-K 与 KD 配对证据更新（2026-12-10）
+
+后来对 1,394 个历史 Auto-K 配置进行了可复现来源映射，得到 1,340 个明确 `joint_discovery=false`、28 个 true、18 个缺 joint flag、8 个无法映射训练配置。该结果没有复现本节上方首次盘点的 1,335/30/29；后续记录已注明差异未查明，首次统计不再作为资格计数引用。历史配置中未发现显式 novel-head score mode；唯一确认使用 open-validation 标签自动选分的 K 输出仅作 diagnostic-only。
+
+在 444 个固定分数、Auto-K 已输出整数且来源显式 non-joint 的 CIFAR-100 结果中，按同 split、seed、score、selector、聚类方法、teacher 和非 KD 训练配置筛得 53 个 standard/uncertainty 配对单元，覆盖 32 个 split-seed。Auto-K 绝对误差宏平均为 5.39 对 5.31 类，聚类和检测次指标方向不统一。该回顾筛查不支持立即重开 scalar uncertainty-KD 调参/训练；完整方法与限制见 [`auto_k_historical_score_boundary_recheck_20261210.md`](auto_k_historical_score_boundary_recheck_20261210.md)。
+
+## K-free RCA 候选的合同草案与准入边界（2026-12-11）
+
+当前能提出的最低限度合同如下，仍是设计草案，不是已实现方法：
+
+1. 模型类别维度固定为 `K_known + 1`：前 `K_known` 个是已知类别，额外一个输出只表示 pooled reject/unknown；不得创建 novel prototypes 或把 `K_new` 输入训练、候选筛选、打分选择、聚类器。
+2. Dirichlet evidence/浓度只解释已知类别置信结构；pooled reject 是独立 knownness 量。不能把现有 sigmoid uncertainty 或 Dirichlet vacuity 直接叫作“新类后验概率”。若使用拒识输出训练，可评估现有 known-only calibration 与 PU 目标；必须记录已知先验来源，并避免用 unknown/test 标签确定它。
+3. 任何 known-class 分布/浓度对齐只允许施加在有独立 knownness 依据的 known anchors 上；低置信 mixed 样本不得被强制拉向某个已知类。最终新类仍由冻结普通 feature/projection 候选与 Auto-K 得出。
+4. 相对本地 `alpha_discovery_known_consistency` 的唯一新增假设应是“可靠性/浓度二阶对齐提供 hard pseudo-label cross-view CE 没有的信息”。实验必须让两臂共享 teacher、anchor gate、PU/rejection loss、数据、训练预算和 inference protocol，并以相同 anchors 上的 soft-logit KD 对照，才能归因到浓度对齐。
+
+合同仍有两个未解决的准入问题：本地 teacher 输出 logits 与一个 sigmoid 风险分数，没有 Dirichlet evidence/concentration；如何从只经过 known-only 数据的 teacher 得到固定且可校准的浓度目标尚无证据。现有 learned uncertainty head 在已做的 teacher-error 比较中不如简单置信基线，因此不能直接拿它充当浓度。其次，knownness/anchor gate 必须来自独立已知数据角色，且证明不会把大量语义近邻 novel 样本错误吸进 known anchors；否则二阶对齐只是重复现有 pseudo-known CE 并可能加剧边界污染。
+
+因此现在不写训练 loss、不生成 seed 2203、不启动 CIFAR 训练。seed 2202 已用于 fresh-split GCD 评估，seed 3407 也出现在现有 paired run 中；不能把它们或其他已有 split 当作未使用输入。当前没有文档证明存在 unused fresh split–teacher pair。Stanford Dogs 数据许可尚未完成核实，CUB 未完整获取。先解决浓度目标来源、anchor-role 隔离和外部确认数据资格，再决定是否进入 synthetic integration tests 与 fresh-split 注册。若这些条件不能满足，RCA-K-free 适配应保持 no-go，主结论保留为“已实现不确定性 KD，但尚未证明能稳定改善完整 GCD”。
