@@ -41,6 +41,17 @@ def localize_checkpoint_path(raw_path: Any, repo_root: Path) -> Path:
     return path if path.is_absolute() else repo_root / path
 
 
+def localize_split_path(raw_path: Any, repo_root: Path) -> Path:
+    """Map historical split paths to the split file in this checkout."""
+    raw = str(raw_path or "").replace("\\", "/")
+    marker = "/splits/"
+    marker_index = raw.lower().find(marker)
+    if marker_index >= 0:
+        return repo_root / "splits" / raw[marker_index + len(marker) :]
+    path = Path(raw)
+    return path if path.is_absolute() else repo_root / path
+
+
 def training_source(checkpoint_path: Path) -> tuple[str, dict[str, Any] | None]:
     """Return explicit joint flag from colocated canonical/fallback config."""
     canonical = checkpoint_path.parent / "train_student_config.json"
@@ -73,6 +84,16 @@ def audit_runs(repo_root: Path) -> dict[str, Any]:
         calibration = load_json(config_path.parent / "calibration_report.json")
         score_mode = str(config.get("score_mode", "<missing>"))
         result_k = report.get("cluster_k") if report else None
+        metric_fields = (
+            "cluster_acc",
+            "cluster_nmi",
+            "cluster_ari",
+            "auroc",
+            "aupr",
+            "fpr95",
+            "known_accept_rate",
+            "unknown_reject_rate",
+        )
         rows.append(
             {
                 "source": source,
@@ -89,6 +110,18 @@ def audit_runs(repo_root: Path) -> dict[str, Any]:
                 "open_label_auto_selection": bool(
                     calibration and calibration.get("auto_score_selection_uses_open_labels")
                 ),
+                "dataset": str(config.get("dataset", "<missing>")),
+                "split_path": localize_split_path(config.get("split_path"), repo_root),
+                "cluster_selection": str(
+                    (report or {}).get("cluster_selection", config.get("cluster_selection", "<missing>"))
+                ),
+                "cluster_method": str(
+                    (report or {}).get("cluster_method", config.get("cluster_method", "<missing>"))
+                ),
+                "checkpoint_path": checkpoint,
+                "metric_fields_present": {
+                    key: bool(report and report.get(key) is not None) for key in metric_fields
+                },
             }
         )
 
@@ -110,6 +143,42 @@ def audit_runs(repo_root: Path) -> dict[str, Any]:
             sources[source][key] += int(row[key])
 
     score_modes = Counter(row["score_mode"] for row in rows)
+    selected_k_rows = [row for row in rows if row["has_selected_k"]]
+    joint_false_fixed_score_k_rows = [
+        row
+        for row in selected_k_rows
+        if row["source"] == "joint_false"
+        and row["score_mode"] != "auto"
+        and not row["open_label_auto_selection"]
+    ]
+
+    def result_profile(profile_rows: list[dict[str, Any]]) -> dict[str, Any]:
+        return {
+            "count": len(profile_rows),
+            "datasets": dict(Counter(row["dataset"] for row in profile_rows)),
+            "selectors": dict(Counter(row["cluster_selection"] for row in profile_rows)),
+            "methods": dict(Counter(row["cluster_method"] for row in profile_rows)),
+            "unique_checkpoint_paths": len(
+                {str(row["checkpoint_path"]).casefold() for row in profile_rows}
+            ),
+            "unique_split_paths": len(
+                {str(row["split_path"]).casefold() for row in profile_rows}
+            ),
+            "metric_fields_present": {
+                key: sum(bool(row["metric_fields_present"][key]) for row in profile_rows)
+                for key in (
+                    "cluster_acc",
+                    "cluster_nmi",
+                    "cluster_ari",
+                    "auroc",
+                    "aupr",
+                    "fpr95",
+                    "known_accept_rate",
+                    "unknown_reject_rate",
+                )
+            },
+        }
+
     return {
         "auto_discovery_configs": len(rows),
         "source_groups": {
@@ -122,6 +191,8 @@ def audit_runs(repo_root: Path) -> dict[str, Any]:
             for key, value in score_modes.items()
             if key in HEAD_SCORE_MODES
         },
+        "selected_k_result_profile": result_profile(selected_k_rows),
+        "joint_false_fixed_score_k_profile": result_profile(joint_false_fixed_score_k_rows),
         "totals": {
             key: sum(int(row[key]) for row in rows)
             for key in (
