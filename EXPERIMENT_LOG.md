@@ -1,5 +1,9 @@
 # 基于不确定性知识蒸馏的新类发现方法
 
+## 2026-12-11：历史 Auto-K 配对审计复跑
+
+以 `python scripts/audit_auto_k_historical_eligibility.py` 与 `python scripts/audit_auto_k_historical_kd_pairs.py` 在当前代码/历史 JSON 工件上重新执行只读审计；不加载 checkpoint、数据集、图像或标签，也不修改 run 工件。复跑仍筛得 444 条 fixed-score、non-open-label K 结果，53 个 standard/uncertainty 配对单元，32 个 split-seed block（41 组 checkpoint pair）；真实 novel count 均为 40。按 split-seed 宏平均，Auto-K absolute error 为 standard `5.390625`、uncertainty `5.3125`，差 `-0.078125`；cluster ACC 差 `+0.002273`、NMI `-0.000643`、ARI `+0.003492`、AUROC `+0.000421`、AUPR `-0.000126`、FPR95 `-0.001249`、unknown reject rate `-0.001652`，方向混合且量级很小。复跑确认审计脚本和历史结论仍可重现，但这些是已被项目方法开发使用过的 CIFAR 记录，不能作为新鲜独立确认，也不足以据此继续调参或宣称稳定提升。
+
 ## 2026-12-11：K-free Auto-K 防护回归核验
 
 为确认近期历史审计和 RCA no-go 结论所依赖的 K-free 边界仍由代码强制执行，以 `PYTHONPATH=.` 运行 `python -m pytest -q tests/test_discovery_label_isolation.py tests/test_auto_k_uncertainty.py tests/test_auto_k_gap_synthetic.py`。结果为 **30 passed in 22.34s**；唯一 sklearn `ConvergenceWarning` 来自合成退化聚类的预期测试，不是失败。覆盖项包括：Auto-K 拒绝预设 novel-head 特征、拒绝 `novel_msp`/`novel_entropy`/`unified_novel_mass` 等 novel-head 衍生候选分数、拒绝自动分数选择或自动校准时附带外部 novel head、拒绝 joint-discovery provenance checkpoint；oracle 诊断路径仍显式区分。该回归核验不读取真实数据、不训练、不报告性能变化，证明的是协议防护仍可运行，而非不确定性 KD 已获外部性能确认。
