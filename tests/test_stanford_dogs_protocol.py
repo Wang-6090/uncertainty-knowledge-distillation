@@ -1,0 +1,122 @@
+import json
+from pathlib import Path
+
+import numpy as np
+from PIL import Image
+import pytest
+from scipy.io import savemat
+
+from novel_discovery.data import TwoViewDataset
+from novel_discovery.stanford_dogs_protocol import (
+    StanfordDogsHiddenRoleDataset,
+    StanfordDogsKnownRoleDataset,
+    load_stanford_dogs_training_views,
+)
+from scripts.inspect_stanford_dogs_training_protocol import summarize_training_protocol
+
+
+def _dogs_root_and_manifest(root: Path, *, status: str = "frozen; test only") -> Path:
+    classes = [f"n0000000{index}-breed{index}" for index in range(120)]
+    image_root = root / "images" / "Images"
+    list_root = root / "lists"
+    rows = []
+    for name in classes:
+        (image_root / name).mkdir(parents=True)
+    for class_id, name in enumerate(classes[:2]):
+        for sample_id in range(1, 6 if class_id == 0 else 3):
+            filename = f"{name.rsplit('-', 1)[0]}_{sample_id:04d}.jpg"
+            Image.new("RGB", (6, 6), color=(class_id * 50, sample_id * 20, 60)).save(image_root / name / filename)
+            rows.append(f"{name}/{filename}")
+    list_root.mkdir(parents=True)
+    array = np.asarray(rows, dtype=object).reshape(-1, 1)
+    savemat(list_root / "train_list.mat", {"file_list": array, "labels": np.arange(1, len(rows) + 1).reshape(-1, 1)})
+    savemat(list_root / "test_list.mat", {"file_list": array, "labels": np.arange(1, len(rows) + 1).reshape(-1, 1)})
+
+    known, novel = classes[:2]
+    paths = {name: [path for path in rows if path.startswith(name + "/")] for name in (known, novel)}
+    payload = {
+        "status": status,
+        "candidate_split": {"known_classes": [known]},
+        "known_roles": {"records": {
+            "train": [{"image": paths[known][0]}, {"image": paths[known][1]}],
+            "selection": [{"image": paths[known][2]}],
+            "calibration": [{"image": paths[known][3]}],
+        }},
+        "student_known_labeled": {"records": [{"image": paths[known][0], "known_target": 0}]},
+        "unlabeled_train_pool": {"records": [{"image": paths[known][1]}, {"image": paths[novel][0]}]},
+    }
+    manifest_path = root / "manifest.json"
+    manifest_path.write_text(json.dumps(payload), encoding="utf-8")
+    return manifest_path
+
+
+def test_training_views_enforce_role_and_label_isolation(tmp_path):
+    manifest_path = _dogs_root_and_manifest(tmp_path)
+    views = load_stanford_dogs_training_views(tmp_path, manifest_path)
+
+    assert len(views.teacher_fit) == 2
+    assert len(views.selection) == 1
+    assert len(views.calibration) == 1
+    assert len(views.student_labeled) == 1
+    assert len(views.student_hidden) == 2
+    assert views.student_labeled[0][1] == 0
+    assert not hasattr(views.student_hidden, "targets")
+    assert not hasattr(views.student_hidden, "labels")
+
+
+def test_draft_manifest_is_rejected_by_default(tmp_path):
+    manifest_path = _dogs_root_and_manifest(tmp_path, status="draft; no training authorized")
+    with pytest.raises(ValueError, match="not frozen"):
+        load_stanford_dogs_training_views(tmp_path, manifest_path)
+
+
+def test_path_only_hidden_pool_is_supported_without_targets(tmp_path):
+    manifest_path = _dogs_root_and_manifest(tmp_path)
+    payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    hidden_records = payload["unlabeled_train_pool"].pop("records")
+    payload["unlabeled_train_pool"] = {
+        "paths_only": True,
+        "paths": [record["image"] for record in hidden_records],
+    }
+    manifest_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    views = load_stanford_dogs_training_views(tmp_path, manifest_path)
+    assert len(views.student_hidden) == 2
+    assert not hasattr(views.student_hidden, "targets")
+
+
+def test_hidden_overlap_is_rejected(tmp_path):
+    manifest_path = _dogs_root_and_manifest(tmp_path)
+    payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    payload["unlabeled_train_pool"]["records"][0] = payload["student_known_labeled"]["records"][0]
+    manifest_path.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError, match="hidden pool overlaps"):
+        load_stanford_dogs_training_views(tmp_path, manifest_path)
+
+
+def test_pipeline_adapters_preserve_known_and_hidden_label_boundaries(tmp_path):
+    views = load_stanford_dogs_training_views(tmp_path, _dogs_root_and_manifest(tmp_path))
+    known = StanfordDogsKnownRoleDataset(views.student_labeled)
+    hidden = StanfordDogsHiddenRoleDataset(views.student_hidden)
+
+    _image, target, raw_target, is_known, source_index = known[0]
+    assert (target, raw_target, is_known, source_index) == (0, 0, 1, 0)
+    _image, target, raw_target, is_known, source_index = hidden[0]
+    assert (target, raw_target, is_known, source_index) == (-1, -1, 0, 0)
+    assert not hasattr(hidden.view, "targets")
+
+    first_view, second_view = TwoViewDataset(hidden)[0]
+    assert isinstance(first_view, Image.Image)
+    assert isinstance(second_view, Image.Image)
+
+
+def test_preflight_reports_only_training_side_readiness_facts(tmp_path):
+    manifest_path = _dogs_root_and_manifest(tmp_path)
+    report = summarize_training_protocol(tmp_path, manifest_path)
+    assert report["known_classes"] == 1
+    assert report["teacher_fit_rows"] == 2
+    assert report["student_hidden_rows"] == 2
+    assert report["hidden_view_has_targets"] is False
+    assert report["hidden_view_has_labels"] is False
+    assert report["read_only_preflight"] is True
+    assert report["training_started"] is False

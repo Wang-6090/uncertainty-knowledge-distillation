@@ -1,0 +1,170 @@
+"""Manifest-gated Stanford Dogs training views.
+
+This module deliberately constructs only pre-evaluation views.  It is not a
+generic ImageFolder adapter: the manifest fixes the role of every path and the
+hidden pool never exposes class labels.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import json
+from pathlib import Path
+from typing import Any, Callable, Iterable
+
+from PIL import Image
+from torch.utils.data import Dataset
+
+from .stanford_dogs import StanfordDogsImageView
+
+
+def _record_paths(records: Iterable[Any], field: str) -> list[str]:
+    paths: list[str] = []
+    for record in records:
+        value = record.get(field) if isinstance(record, dict) else record
+        if not isinstance(value, str) or not value:
+            raise ValueError(f"manifest record is missing a non-empty {field!r} path")
+        paths.append(value)
+    if not paths or len(paths) != len(set(paths)):
+        raise ValueError("manifest role is empty or contains duplicate paths")
+    return paths
+
+
+def _disjoint(*roles: set[str]) -> bool:
+    seen: set[str] = set()
+    for role in roles:
+        if seen & role:
+            return False
+        seen.update(role)
+    return True
+
+
+@dataclass(frozen=True)
+class StanfordDogsTrainingViews:
+    """Label-access-separated datasets for a frozen Stanford Dogs protocol."""
+
+    teacher_fit: StanfordDogsImageView
+    selection: StanfordDogsImageView
+    calibration: StanfordDogsImageView
+    student_labeled: StanfordDogsImageView
+    student_hidden: StanfordDogsImageView
+    known_classes: tuple[str, ...]
+    manifest_path: Path
+
+
+class StanfordDogsKnownRoleDataset(Dataset):
+    """Adapt an explicitly labeled known-only view to the pipeline batch contract."""
+
+    def __init__(self, view: StanfordDogsImageView) -> None:
+        if view.label_policy != "known_train":
+            raise ValueError("known role adapter requires a known_train view")
+        self.view = view
+
+    def __len__(self) -> int:
+        return len(self.view)
+
+    def __getitem__(self, index: int):
+        image, target = self.view[index]
+        target = int(target)
+        return image, target, target, 1, int(index)
+
+
+class StanfordDogsHiddenRoleDataset(Dataset):
+    """Adapt a hidden view without deriving or returning any class target."""
+
+    def __init__(self, view: StanfordDogsImageView) -> None:
+        if view.label_policy != "hidden":
+            raise ValueError("hidden role adapter requires a hidden view")
+        self.view = view
+
+    def __len__(self) -> int:
+        return len(self.view)
+
+    def __getitem__(self, index: int):
+        image = self.view[index]
+        # -1 is a sentinel, never a dataset-derived novel label.
+        return image, -1, -1, 0, int(index)
+
+
+def load_stanford_dogs_training_views(
+    data_root: str | Path,
+    manifest_path: str | Path,
+    *,
+    train_transform: Callable[[Image.Image], Any] | None = None,
+    evaluation_transform: Callable[[Image.Image], Any] | None = None,
+    require_frozen: bool = True,
+) -> StanfordDogsTrainingViews:
+    """Load only training-side views from a role manifest.
+
+    A draft manifest is rejected by default.  Evaluation rows and novel-class
+    targets are intentionally not returned; final evaluation requires a
+    separate, explicit implementation after its protocol has been frozen.
+    """
+    manifest_path = Path(manifest_path)
+    payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    status = str(payload.get("status", ""))
+    if require_frozen and not status.lower().startswith("frozen"):
+        raise ValueError("Stanford Dogs manifest is not frozen; training is not authorized")
+
+    partition = payload.get("candidate_split")
+    if not isinstance(partition, dict):
+        raise ValueError("manifest is missing candidate_split")
+    known_classes = tuple(partition.get("known_classes", ()))
+    if not known_classes or len(known_classes) != len(set(known_classes)):
+        raise ValueError("manifest known_classes must be non-empty and unique")
+
+    known_roles = payload.get("known_roles")
+    if not isinstance(known_roles, dict) or not isinstance(known_roles.get("records"), dict):
+        raise ValueError("manifest is missing known role records")
+    records = known_roles["records"]
+    try:
+        fit_paths = _record_paths(records["train"], "image")
+        selection_paths = _record_paths(records["selection"], "image")
+        calibration_paths = _record_paths(records["calibration"], "image")
+        labeled_paths = _record_paths(payload["student_known_labeled"]["records"], "image")
+        hidden_pool = payload["unlabeled_train_pool"]
+        if not isinstance(hidden_pool, dict):
+            raise ValueError("manifest hidden pool must be an object")
+        hidden_paths = _record_paths(
+            hidden_pool.get("records", hidden_pool.get("paths", ())), "image"
+        )
+    except KeyError as error:
+        raise ValueError(f"manifest is missing training role {error.args[0]!r}") from error
+
+    fit, selection, calibration, labeled, hidden = map(
+        set, (fit_paths, selection_paths, calibration_paths, labeled_paths, hidden_paths)
+    )
+    if not _disjoint(fit, selection, calibration):
+        raise ValueError("teacher fit, selection, and calibration roles overlap")
+    if not labeled <= fit:
+        raise ValueError("student labeled paths must be a subset of teacher fit")
+    if hidden & (selection | calibration | labeled):
+        raise ValueError("hidden pool overlaps selection, calibration, or labeled paths")
+    if not fit - labeled <= hidden:
+        raise ValueError("hidden pool must contain every unlabeled teacher-fit path")
+
+    root = Path(data_root)
+    return StanfordDogsTrainingViews(
+        teacher_fit=StanfordDogsImageView(
+            root, split="train", label_policy="known_train", known_classes=known_classes,
+            paths=fit_paths, transform=train_transform,
+        ),
+        selection=StanfordDogsImageView(
+            root, split="train", label_policy="known_train", known_classes=known_classes,
+            paths=selection_paths, transform=evaluation_transform,
+        ),
+        calibration=StanfordDogsImageView(
+            root, split="train", label_policy="known_train", known_classes=known_classes,
+            paths=calibration_paths, transform=evaluation_transform,
+        ),
+        student_labeled=StanfordDogsImageView(
+            root, split="train", label_policy="known_train", known_classes=known_classes,
+            paths=labeled_paths, transform=train_transform,
+        ),
+        student_hidden=StanfordDogsImageView(
+            root, split="train", label_policy="hidden", paths=hidden_paths,
+            transform=train_transform,
+        ),
+        known_classes=known_classes,
+        manifest_path=manifest_path.resolve(),
+    )

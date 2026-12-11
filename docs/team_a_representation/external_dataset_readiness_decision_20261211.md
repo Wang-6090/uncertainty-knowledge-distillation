@@ -23,6 +23,10 @@
 
 当前最有效的只读推进是审计 CUB 当前小文件的实际格式、哈希、是否存在 `.part`/续传残片，并从历史下载记录确认原 URL 与续传安全性；若只是完整性问题且已知官方校验值，则恢复到临时副本、核对 MD5 后再解包。Stanford Dogs 方面整理官方页面/README/ImageNet 条款待核实事项，不解冻 split、不读取 test/novel 图片或标签。若 CUB 不可恢复，继续推进 Dogs 前需要明确使用条款与 from-scratch 方案；否则停留在方法合同和合成测试，不新开实验。
 
+## Stanford Dogs 说明文件与上游条款复核（2026-12-11）
+
+本轮只读访问官方 `README.txt`。该文件列出 images/annotations、`train_list.mat`/`test_list.mat` 与特征文件的内容，并要求发表时按数据集页面引用；全文没有给出图片许可、再分发授权或训练用途条款。随后尝试访问 ImageNet 的 HTTPS download/terms 页面以核对上游条件，但连接在响应传输阶段以 `unexpected EOF` 失败，故不能据此作出许可判断。结论不变：下载可达、文件完整或引用要求均不能替代对来源图片使用条件的确认；在获得项目指导教师或学校的明确确认前，Dogs 只保留为本地、未启用的外部候选，不启动真实 teacher/student 训练，也不上传图片或 manifest。
+
 初始盘点只依据目录项、文件大小和既有文字记录，没有读取 Stanford Dogs 图像/标签，也未连接网络核验许可。下文单独记录的 CUB 检查只读了归档文件头、hash 和 tar member index，不提取图像、不构造数据集。
 
 ## CUB 续传片段格式检查（2026-12-11）

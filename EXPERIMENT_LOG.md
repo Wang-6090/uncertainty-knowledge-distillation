@@ -1,5 +1,9 @@
 # 基于不确定性知识蒸馏的新类发现方法
 
+## 2026-12-11：Stanford Dogs 独立 runner 训练侧接口预检
+
+在不启动训练的前提下，新增 manifest-gated Dogs 训练侧 view loader 及 pipeline batch adapter。默认拒绝 draft manifest；对本地 draft 仅通过显式开发审计开关做索引级构造，得到 known `72`、teacher-fit `5,732`、selection/calibration 各 `720`、student labeled `2,858`、hidden `7,633`，且 hidden view 无 target 属性。合成 manifest/Dogs 根目录单元测试连同既有 Dogs 测试共 **23 passed in 3.28s**。过程中发现并修复两项接口问题：hidden pool 合法地含 novel 行，约束应要求 `teacher-fit - labeled` 被 hidden 覆盖而不是要求 hidden 与 labeled 等于 known fit；真实 manifest 的 hidden pool 为 `paths_only` 而非 records，现已支持。没有加载真实图片、不读取 final-evaluation 标签、不训练、不推理；详见 [`stanford_dogs_isolated_runner_preflight_20261211.md`](docs/team_a_representation/stanford_dogs_isolated_runner_preflight_20261211.md)。
+
 ## 2026-12-11：历史 Auto-K 配对审计复跑
 
 以 `python scripts/audit_auto_k_historical_eligibility.py` 与 `python scripts/audit_auto_k_historical_kd_pairs.py` 在当前代码/历史 JSON 工件上重新执行只读审计；不加载 checkpoint、数据集、图像或标签，也不修改 run 工件。复跑仍筛得 444 条 fixed-score、non-open-label K 结果，53 个 standard/uncertainty 配对单元，32 个 split-seed block（41 组 checkpoint pair）；真实 novel count 均为 40。按 split-seed 宏平均，Auto-K absolute error 为 standard `5.390625`、uncertainty `5.3125`，差 `-0.078125`；cluster ACC 差 `+0.002273`、NMI `-0.000643`、ARI `+0.003492`、AUROC `+0.000421`、AUPR `-0.000126`、FPR95 `-0.001249`、unknown reject rate `-0.001652`，方向混合且量级很小。复跑确认审计脚本和历史结论仍可重现，但这些是已被项目方法开发使用过的 CIFAR 记录，不能作为新鲜独立确认，也不足以据此继续调参或宣称稳定提升。
