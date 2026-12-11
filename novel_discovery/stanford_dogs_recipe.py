@@ -19,6 +19,16 @@ def write_result_ledger(path: str | Path, record: dict[str, Any]) -> None:
     path.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def sealed_ledger_record(run_identity: str, arm: str, recipe: dict[str, Any], selection: dict[str, Any]) -> dict[str, Any]:
+    if arm not in ARMS or not run_identity:
+        raise ValueError("run identity and arm are required")
+    if recipe.get("manifest_sha256") is None:
+        raise ValueError("recipe manifest digest is required")
+    if selection.get("checkpoint_selection") != "known_acc":
+        raise ValueError("ledger selection must be known_acc")
+    return {"run_identity": run_identity, "arm": arm, "manifest_sha256": recipe["manifest_sha256"], "recipe_sha256": hashlib.sha256(json.dumps(recipe, sort_keys=True).encode()).hexdigest(), "selection": selection, "final_evaluation_accessed": False}
+
+
 ARMS = {"ce", "standard_kd", "uncertainty_kd"}
 SHARED_KEYS = {
     "manifest_sha256", "seed", "backbone", "image_size", "epochs",

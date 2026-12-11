@@ -37,6 +37,13 @@ def test_checkpoint_ledger_contains_known_selection_only():
         checkpoint_selection_record(0, 1.1)
 
 
+def test_sealed_ledger_binds_run_arm_recipe_and_selection():
+    from novel_discovery.stanford_dogs_recipe import sealed_ledger_record
+    arms = _arms()
+    row = sealed_ledger_record("dogs-x", "ce", arms["ce"], checkpoint_selection_record(1, 0.6))
+    assert row["arm"] == "ce" and row["final_evaluation_accessed"] is False
+
+
 def test_template_requires_frozen_manifest_and_builds_matched_arms(tmp_path):
     manifest = tmp_path / "manifest.json"
     manifest.write_text(json.dumps({"status": "draft"}), encoding="utf-8")
