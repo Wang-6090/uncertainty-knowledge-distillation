@@ -1,6 +1,7 @@
 """Dry-run gate for a future sealed Stanford Dogs paired experiment."""
 from __future__ import annotations
 import argparse
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -16,9 +17,16 @@ from scripts.inspect_stanford_dogs_training_protocol import summarize_training_p
 def dry_run(data_root: Path, manifest: Path, output_dir: Path, seed: int, teacher_checkpoint: str) -> dict:
     if output_dir.exists():
         raise FileExistsError("refusing to reuse a runner output directory")
-    readiness = summarize_training_protocol(data_root, manifest)
     arms = build_paired_recipe_template(manifest, seed=seed, teacher_checkpoint=teacher_checkpoint)
-    return {"mode": "dry_run", "training_started": False, "readiness": readiness, "arms": arms}
+    recipe_digest = hashlib.sha256(
+        json.dumps(arms, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    manifest_digest = arms["ce"]["manifest_sha256"]
+    run_identity = f"dogs-{manifest_digest[:12]}-{recipe_digest[:12]}"
+    if output_dir.name != run_identity:
+        raise ValueError("output directory name must equal the sealed run identity")
+    readiness = summarize_training_protocol(data_root, manifest)
+    return {"mode": "dry_run", "training_started": False, "readiness": readiness, "arms": arms, "run_identity": run_identity}
 
 
 def main() -> None:
