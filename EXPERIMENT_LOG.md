@@ -1,5 +1,9 @@
 # 基于不确定性知识蒸馏的新类发现方法
 
+## 2026-12-11：K-free Auto-K 防护回归核验
+
+为确认近期历史审计和 RCA no-go 结论所依赖的 K-free 边界仍由代码强制执行，以 `PYTHONPATH=.` 运行 `python -m pytest -q tests/test_discovery_label_isolation.py tests/test_auto_k_uncertainty.py tests/test_auto_k_gap_synthetic.py`。结果为 **30 passed in 22.34s**；唯一 sklearn `ConvergenceWarning` 来自合成退化聚类的预期测试，不是失败。覆盖项包括：Auto-K 拒绝预设 novel-head 特征、拒绝 `novel_msp`/`novel_entropy`/`unified_novel_mass` 等 novel-head 衍生候选分数、拒绝自动分数选择或自动校准时附带外部 novel head、拒绝 joint-discovery provenance checkpoint；oracle 诊断路径仍显式区分。该回归核验不读取真实数据、不训练、不报告性能变化，证明的是协议防护仍可运行，而非不确定性 KD 已获外部性能确认。
+
 ## 2026-12-11：Stanford Dogs 标签隔离组件回归核验
 
 为判断外部验证准备工作是否有可复用工程基础，只运行已有的单元测试，不读取真实 Dogs 图像、标签或 draft manifest，不训练也不改数据。系统 Python 直接运行 pytest 时因仓库根路径未加入 `sys.path` 而在 collection 阶段报 `ModuleNotFoundError`；以 `PYTHONPATH=.` 重新执行 `python -m pytest -q tests/test_stanford_dogs_dataset_audit.py tests/test_stanford_dogs_image_view.py` 后 **18 passed in 12.49s**。通过项覆盖角色 manifest 的重叠/泄漏拒绝、hidden/known_train/evaluation 三种标签访问策略、以及显式路径视图限制。这确认 `scripts/audit_stanford_dogs_dataset.py` 和 `novel_discovery/stanford_dogs.py` 的既有隔离契约仍可用；并不表示 CIFAR 专用 `train.py` 已能安全运行 Dogs，也不解决许可证、类别划分冻结、from-scratch teacher 或 sealed final evaluation 条件。
