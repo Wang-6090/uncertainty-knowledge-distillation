@@ -1,5 +1,13 @@
 # 基于不确定性知识蒸馏的新类发现方法
 
+## 2026-12-11：外部数据准入与角色可用性盘点
+
+随后仅对 CUB ignored 归档做格式/完整性检查：文件头为 gzip，但 `tar -tzf` 只输出 32 个成员名后因输入截断退出（需要更多 100,864 bytes 时文件已 EOF）；片段 MD5 `e1ea9d2c7258c08d6ee489cdffe0f79b` 不等于官方完整包 MD5。没有解包。若续传，须验证官方对象 Range 响应从当前偏移 1,613,408 开始且状态 206；完成后再核对官方 MD5 和长度。尚未重测传输速率，旧记录约 14–15 KB/s，故不立即重启长时间下载。
+
+官方 CUB 记录当前入口重定向到 `65de6-vp158`；Range 检查确认本地 1,613,408-byte 片段的头部及尾部与官方对象逐字节一致，追加偏移也返回 206，故可安全续传。实际 64 KiB 探测耗时 27 秒，仅约 2.37 KiB/s，剩余数据理论需约 5.6 天且中间已有连接重置，不具备当前可用性，停止下载。该结果只解决“文件前缀是否对应官方对象”，不代表数据已取得或可用于训练；完整性、MD5、来源许可及角色隔离仍未通过。
+
+核对本地 CIFAR-100、Stanford Dogs、CUB 文件和既有来源审计：CIFAR 虽完整，但已有 split/known 图像来源角色高度重叠、评估语料已参与方法开发；Dogs 三个 tar 均在本地并解压（images/annotation 各 20,580 项），但 exact-content-safe manifest 仍为 draft，ImageNet 来源使用条款未核实，且需 from-scratch teacher；CUB 文件 `data/cub200_2011_external/CUB_200_2011.tgz` 仅约 1.6 MB，远小于官方约 1.1 GB 归档，不能作为完整数据。当前没有可直接进行 RCA 确认实验的数据/teacher/role 组合。下一步只读检查 CUB 小文件实际格式、哈希及续传残片；若不能安全恢复则不解包、不建 split。Dogs 需先解决使用条款、类别/角色和 from-scratch 计划。该盘点未读图像/新标签、未训练、未建 split。详见 [`external_dataset_readiness_decision_20261211.md`](docs/team_a_representation/external_dataset_readiness_decision_20261211.md)。
+
 ## 2026-12-11：RCA Dirichlet 浓度目标可识别性审查
 
 审查“能否从现有 known-only teacher 构造 Dirichlet 蒸馏目标”。若 logits softmax 为 `p`，则任意 `alpha = S p, S>0` 有相同均值；logits 不识别总浓度 `S`，而 `S` 决定 Dirichlet 方差，因此不能由现有 teacher 唯一恢复完整 concentration target。常数/熵映射只是重新编码已有置信；在 known-only 标签拟合 `S(x)` 则成为错误风险校准器，只能证明 known classifiability，不能推断 unknownness；训练 evidence head 又会变成新 teacher 方法和额外训练目标，非无损迁移 RCA。
