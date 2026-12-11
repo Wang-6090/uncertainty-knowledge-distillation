@@ -10847,3 +10847,7 @@ CPF-SimGCD 的固定总类别数先验与中期材料的 Auto-K 边界不符，�
 ### 2026-12-11：Stanford Dogs manifest 路径角色契约
 
 为把外部验证的标签隔离从生成脚本假设收紧为加载入口契约，新增 training manifest 结构校验：hidden pool 必须显式 `paths_only=true`、仅含路径且不含显式标签元数据；final evaluation 若存在也必须 paths-only，且不得与任一训练侧角色重叠。同步更新 manifest 生成器，使未来生成的 final evaluation 写入该声明。协议、runner、recipe、数据审计专项测试共 `36 passed`。只读校验本地 `draft_20261209_manifest.json` 时，因其属于旧格式且 final evaluation 缺少 `paths_only=true` 被预期拒绝；故该 draft 不能直接冻结，须在许可与方案边界确认后用更新生成器重建。未读取 Dogs 图像、未训练/推理、未改写 draft、未推送。详见 [`stanford_dogs_manifest_contract_audit_20261211.md`](docs/team_a_representation/stanford_dogs_manifest_contract_audit_20261211.md)。
+
+### 2026-12-11：Stanford Dogs sealed runner 输出白名单
+
+审计 future dry-run/pre-registration 的输出面，移除预检结果中的绝对 manifest 路径；持久化报告现只接受严格五字段结构和训练侧 readiness 白名单。任何 `novel_classes` 等未声明字段会被拒绝，recipe 也拒绝未声明参数，确保三臂仍是 from-scratch、known-only checkpoint selection、Auto-K、sealed evaluation 的配对设计。专项 suite `37 passed`。未读真实 Dogs 图像、未访问最终评价、未训练/推理或推送。详见 [`stanford_dogs_runner_output_audit_20261211.md`](docs/team_a_representation/stanford_dogs_runner_output_audit_20261211.md)。

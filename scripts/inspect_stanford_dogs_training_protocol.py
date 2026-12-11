@@ -21,7 +21,6 @@ def summarize_training_protocol(data_root: Path, manifest_path: Path, *, allow_d
         data_root, manifest_path, require_frozen=not allow_draft_audit
     )
     return {
-        "manifest_path": str(manifest_path.resolve()),
         "manifest_sha256": hashlib.sha256(manifest_path.read_bytes()).hexdigest(),
         "known_classes": len(views.known_classes),
         "teacher_fit_rows": len(views.teacher_fit),

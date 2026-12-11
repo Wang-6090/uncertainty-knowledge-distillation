@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from novel_discovery.stanford_dogs_recipe import build_paired_recipe_template
+from novel_discovery.stanford_dogs_recipe import build_paired_recipe_template, validate_paired_recipe
 from scripts.inspect_stanford_dogs_training_protocol import summarize_training_protocol
 
 
@@ -31,8 +31,23 @@ def dry_run(data_root: Path, manifest: Path, output_dir: Path, seed: int, teache
 
 def write_dry_run_report(report: dict, output_dir: Path) -> Path:
     """Persist the frozen protocol before any future training begins."""
-    if report.get("training_started") is not False or report.get("mode") != "dry_run":
-        raise ValueError("only a sealed dry-run report may be persisted")
+    expected = {"mode", "training_started", "readiness", "arms", "run_identity"}
+    if set(report) != expected or report.get("training_started") is not False or report.get("mode") != "dry_run":
+        raise ValueError("only a sealed dry-run report with the expected fields may be persisted")
+    readiness = report["readiness"]
+    readiness_keys = {
+        "manifest_sha256", "known_classes", "teacher_fit_rows", "selection_rows",
+        "calibration_rows", "student_labeled_rows", "student_hidden_rows",
+        "hidden_view_has_targets", "hidden_view_has_labels", "read_only_preflight",
+        "training_started",
+    }
+    if not isinstance(readiness, dict) or set(readiness) != readiness_keys:
+        raise ValueError("dry-run readiness contains unsupported fields")
+    if readiness["read_only_preflight"] is not True or readiness["training_started"] is not False:
+        raise ValueError("dry-run readiness must remain read-only and non-training")
+    if not isinstance(report["run_identity"], str) or not report["run_identity"].startswith("dogs-"):
+        raise ValueError("dry-run report is missing a sealed run identity")
+    validate_paired_recipe(report["arms"])
     output_dir.mkdir(parents=True, exist_ok=False)
     path = output_dir / "pre_registration.json"
     path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")

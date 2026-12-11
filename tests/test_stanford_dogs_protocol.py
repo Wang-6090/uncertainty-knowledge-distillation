@@ -123,6 +123,7 @@ def test_preflight_reports_only_training_side_readiness_facts(tmp_path):
     assert report["student_hidden_rows"] == 2
     assert report["hidden_view_has_targets"] is False
     assert report["hidden_view_has_labels"] is False
+    assert "manifest_path" not in report
     assert report["read_only_preflight"] is True
     assert report["training_started"] is False
 

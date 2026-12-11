@@ -35,6 +35,7 @@ SHARED_KEYS = {
     "batch_size", "student_init_seed", "teacher_checkpoint",
     "checkpoint_selection", "pretrained", "cluster_k", "evaluation_access",
 }
+ARM_KEYS = SHARED_KEYS | {"alpha_kd", "kd_mode"}
 
 
 def validate_paired_recipe(arms: dict[str, dict[str, Any]]) -> None:
@@ -43,6 +44,9 @@ def validate_paired_recipe(arms: dict[str, dict[str, Any]]) -> None:
         raise ValueError(f"recipe arms must be exactly {sorted(ARMS)}")
     reference = arms["ce"]
     for name, recipe in arms.items():
+        unexpected = set(recipe) - ARM_KEYS
+        if unexpected:
+            raise ValueError(f"{name}: recipe contains unsupported fields {sorted(unexpected)!r}")
         if recipe.get("pretrained") is not False:
             raise ValueError(f"{name}: Stanford Dogs external validation must be from scratch")
         if recipe.get("checkpoint_selection") != "known_acc":
