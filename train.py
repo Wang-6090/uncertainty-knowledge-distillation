@@ -3,11 +3,15 @@ from __future__ import annotations
 import argparse
 import copy
 import hashlib
+import json
 import os
+import pickle
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import torch
+from torch.utils.data import Subset
 from sklearn.cluster import KMeans
 from threadpoolctl import threadpool_limits
 
@@ -16,24 +20,37 @@ os.environ.setdefault("TORCH_HOME", str(Path.cwd() / ".torch_cache"))
 
 from novel_discovery.data import (
     TwoViewDataset,
+    OpenSetCIFAR100,
     build_data_bundle,
     build_outlier_dataset,
     build_transforms,
     dataset_source_indices,
+    dataset_source_keys,
     known_proportion,
+    make_class_split,
+    split_known_indices,
+    split_known_train_selection_monitor_indices,
 )
 from novel_discovery.joint_discovery import NovelPrototypeHead, combine_known_novel_logits
 from novel_discovery.metrics import compute_auroc
 from novel_discovery.models import build_model
+from novel_discovery.frozen_candidate_pool import (
+    build_frozen_candidate_pool_arrays,
+    frozen_candidate_pool_report_summary,
+    write_frozen_candidate_pool,
+)
 from novel_discovery.pipeline import (
     build_loader,
     calibrate_threshold,
     calibrate_class_thresholds,
+    calibrate_shrunk_class_thresholds,
     calibrate_open_threshold,
     calibrate_coverage_threshold,
     collect_diagonal_gaussian_stats,
     collect_prototypes,
     collect_classwise_knn_support,
+    compute_uncertainty_pu_unlabeled_weights,
+    empirical_rank_normalize_numpy,
     fit_score_normalization,
     evaluate_classification,
     evaluate_representation_geometry,
@@ -49,8 +66,10 @@ from novel_discovery.pipeline import (
     calibration_diagnostics,
     fit_temperature,
     run_discovery,
+    validate_k_free_auto_k_inputs,
     collect_activation_clip_value,
     fit_feature_rejector,
+    fit_class_holdout_rejector_ensemble,
     fit_virtual_outlier_rejector,
     fit_known_support_rejector,
     attach_known_support_score,
@@ -59,6 +78,7 @@ from novel_discovery.pipeline import (
     fit_pu_feature_rejector,
     fit_nnpu_feature_rejector,
     attach_feature_rejector_score,
+    rejection_feature_input_keys,
     collect_knn_feature_bank,
     attach_knn_distances,
     purify_candidate_mask,
@@ -71,6 +91,14 @@ from novel_discovery.pipeline import (
     update_ema_model,
 )
 from novel_discovery.utils import ensure_dir, load_json, save_json, set_seed
+from novel_discovery.student_training_state import (
+    capture_rng_state,
+    recipe_fingerprint,
+    restore_rng_state,
+    runtime_signature,
+    validate_resume_configuration,
+    write_resume_state,
+)
 from sklearn.isotonic import IsotonicRegression
 
 
@@ -81,6 +109,7 @@ def validate_rejector_configuration(args):
         "feature_rejector_fusion",
         "feature_rejector_uncertainty_fusion",
         "feature_rejector_uncertainty_conjunction",
+        "feature_rejector_uncertainty_rank_fusion",
         "virtual_rejector",
     }
     if (
@@ -94,6 +123,23 @@ def validate_rejector_configuration(args):
             "virtual_rejector; choose a rejector score mode or use "
             "--rejector-feature-mode embedding"
         )
+
+
+    if args.rejector_training == "class_holdout":
+        if args.score_mode not in {
+            "feature_rejector",
+            "feature_rejector_fusion",
+            "feature_rejector_uncertainty_fusion",
+            "feature_rejector_uncertainty_conjunction",
+        }:
+            raise ValueError(
+                "class_holdout rejector training requires a feature_rejector score mode"
+            )
+        if args.rejector_feature_mode != "embedding":
+            raise ValueError(
+                "class_holdout rejector training currently requires "
+                "--rejector-feature-mode embedding"
+            )
     if (
         args.rejector_strict_mixed
         and args.discovery_pool_mode == "mixed"
@@ -103,6 +149,7 @@ def validate_rejector_configuration(args):
             "feature_rejector_fusion",
             "feature_rejector_uncertainty_fusion",
             "feature_rejector_uncertainty_conjunction",
+            "feature_rejector_uncertainty_rank_fusion",
         }
     ):
         raise ValueError(
@@ -113,7 +160,7 @@ def validate_rejector_configuration(args):
     if (
         args.discovery_pool_mode == "mixed"
         and args.rejector_training == "hard"
-        and args.rejector_pool_selection == "all"
+        and args.rejector_pool_selection in {"all", "weighted_risk"}
         and args.score_mode in {
             "feature_rejector",
             "feature_rejector_fusion",
@@ -129,6 +176,66 @@ def validate_rejector_configuration(args):
         )
 
 
+def validate_auto_k_checkpoint_provenance(
+    cluster_k, checkpoint, training_config=None
+):
+    """Reject checkpoints jointly trained with a preset-width novel head."""
+    provenance = checkpoint.get("training_provenance")
+    provenance_joint = (
+        provenance.get("joint_discovery")
+        if isinstance(provenance, dict)
+        else None
+    )
+    joint_head_present = checkpoint.get("joint_novel_head") is not None
+    config_joint = (
+        training_config.get("joint_discovery")
+        if isinstance(training_config, dict)
+        else None
+    )
+    if cluster_k != "auto":
+        return {
+            "required": False,
+            "eligible": None,
+            "reason": "explicit_oracle_k_diagnostic",
+        }
+    if joint_head_present or provenance_joint is True or config_joint is True:
+        raise ValueError(
+            "K-free Auto-K cannot use a checkpoint marked as jointly trained "
+            "with a preset novel-head width; use a checkpoint trained without "
+            "--joint-discovery. "
+            "For older checkpoints, missing provenance does not prove eligibility."
+        )
+    if provenance_joint is not False and config_joint is not False:
+        raise ValueError(
+            "Cannot verify K-free Auto-K checkpoint provenance: no explicit "
+            "joint_discovery=false marker was found in checkpoint metadata or "
+            "the adjacent training config. Re-run training with this version or "
+            "provide a complete train_student_config.json; oracle-K remains "
+            "available for historical diagnostics."
+        )
+    return {
+        "required": True,
+        "eligible": True,
+        "joint_discovery": False,
+        "source": (
+            "checkpoint.training_provenance"
+            if provenance_joint is False
+            else "adjacent_training_config"
+        ),
+    }
+
+
+def student_checkpoint_training_provenance(args, known_class_count):
+    """Persist whether the student representation was trained with a novel-K head."""
+    joint_discovery = bool(args.joint_discovery)
+    return {
+        "joint_discovery": joint_discovery,
+        "joint_num_novel": int(args.joint_num_novel) if joint_discovery else None,
+        "known_class_count": int(known_class_count),
+        "novel_k_free_representation_claim": not joint_discovery,
+    }
+
+
 def rejector_protocol_metadata(args):
     """Describe rejector supervision so reports cannot hide pool semantics."""
     rejector_score_modes = {
@@ -136,6 +243,7 @@ def rejector_protocol_metadata(args):
         "feature_rejector_fusion",
         "feature_rejector_uncertainty_fusion",
         "feature_rejector_uncertainty_conjunction",
+        "feature_rejector_uncertainty_rank_fusion",
         "virtual_rejector",
     }
     active = args.score_mode in rejector_score_modes
@@ -146,6 +254,8 @@ def rejector_protocol_metadata(args):
         interpretation = "not_active"
     elif pool_mode == "unknown" and training == "hard":
         interpretation = "pure_unknown_hard_control"
+    elif training == "class_holdout":
+        interpretation = "known_only_class_holdout_surrogate_unknown"
     elif pool_mode == "mixed" and training in {"soft_pu", "nnpu"}:
         interpretation = "unlabeled_mixed_pu"
     elif pool_mode == "mixed" and training == "hard":
@@ -158,9 +268,143 @@ def rejector_protocol_metadata(args):
         "discovery_pool_mode": pool_mode,
         "training": training,
         "pool_selection": selection,
+        "pool_weighting": (
+            {
+                "type": "continuous_label_free_risk",
+                "risk_source": (
+                    "ranked_entropy_msp_prototype_distance_head_uncertainty"
+                    if selection == "weighted_risk"
+                    else "pointwise_consensus_plus_feature_knn_risk_consensus"
+                ),
+                "all_mixed_samples_retained": True,
+                "weights_are_not_labels": True,
+            }
+            if selection in {"weighted_risk", "weighted_neighbor_risk"}
+            else None
+        ),
         "strict_mixed": bool(args.rejector_strict_mixed),
         "hard_labels_used": bool(active and training == "hard"),
         "interpretation": interpretation,
+        "test_labels_used_for_training_or_calibration": False,
+        "supervision_source": (
+            "known_training_labels_only"
+            if training == "class_holdout"
+            else "known_labels_and_configured_discovery_pool"
+        ),
+        "class_holdout_protocol": (
+            {
+                "surrogate_unknown": "one_known_class_per_fold",
+                "known_side": "remaining_known_classes",
+                "aggregation": "fixed_mean_over_folds",
+                "discovery_or_test_labels_used_for_training": False,
+            }
+            if training == "class_holdout"
+            else None
+        ),
+    }
+
+
+def validate_effective_score_configuration(args, selected_score_mode):
+    """Fail early when the selected score depends on an inactive component.
+
+    ``fusion_base_score`` is a request-level option.  It only participates in
+    scoring when the selected mode is ``feature_rejector_fusion``.  Keeping
+    this check separate from :func:`validate_rejector_configuration` lets us
+    validate both explicit and auto-selected score modes after selection.
+    """
+    selected_score_mode = str(selected_score_mode)
+    fusion_base_score = str(getattr(args, "fusion_base_score", ""))
+    knn_enabled = bool(getattr(args, "knn_ood", False))
+    knn_dependent_base = "knn" in fusion_base_score
+    if (
+        selected_score_mode == "feature_rejector_fusion"
+        and knn_dependent_base
+        and not knn_enabled
+    ):
+        raise ValueError(
+            "selected score mode feature_rejector_fusion uses "
+            f"fusion_base_score={fusion_base_score}, which requires "
+            "--knn-ood so that the known-training KNN support bank is "
+            "constructed"
+        )
+    if "knn" in selected_score_mode and not knn_enabled:
+        raise ValueError(
+            f"selected score mode {selected_score_mode} requires --knn-ood "
+            "so that the known-training KNN support bank is constructed"
+        )
+
+
+def effective_score_protocol_metadata(
+    args,
+    selected_score_mode=None,
+    knn_bank=None,
+    threshold_policy_report=None,
+    calibration_dataset_source=None,
+):
+    """Record the score configuration that actually affected the run.
+
+    Configuration files may contain options that are inactive for the chosen
+    score mode.  Reports should expose that distinction so later comparisons
+    can identify the true treatment rather than only the requested command
+    line.  This function is deliberately additive and does not change score
+    computation.
+    """
+    requested_score_mode = str(getattr(args, "score_mode", "unknown"))
+    selected_score_mode = str(
+        requested_score_mode if selected_score_mode is None else selected_score_mode
+    )
+    feature_rejector_modes = {
+        "feature_rejector",
+        "feature_rejector_fusion",
+        "feature_rejector_uncertainty_fusion",
+        "feature_rejector_uncertainty_conjunction",
+        "feature_rejector_uncertainty_rank_fusion",
+        "virtual_rejector",
+    }
+    fusion_modes = {
+        "feature_rejector_fusion",
+        "feature_rejector_uncertainty_fusion",
+        "feature_rejector_uncertainty_conjunction",
+        "feature_rejector_uncertainty_rank_fusion",
+    }
+    policy = threshold_policy_report or {}
+    policy_type = policy.get("type")
+    if isinstance(policy_type, str) and policy_type.startswith("open_val_"):
+        threshold_source = "open_validation"
+    elif isinstance(policy_type, str) and policy_type.startswith("known_val_"):
+        threshold_source = "known_validation"
+    else:
+        threshold_source = "not_recorded"
+    if calibration_dataset_source is None:
+        calibration_dataset_source = "not_recorded"
+    knn_enabled = bool(getattr(args, "knn_ood", False))
+    return {
+        "requested_score_mode": requested_score_mode,
+        "selected_score_mode": selected_score_mode,
+        "score_mode_active": selected_score_mode,
+        "feature_rejector_active": selected_score_mode in feature_rejector_modes,
+        "feature_rejector_score_active": selected_score_mode == "feature_rejector",
+        "fusion_active": selected_score_mode in fusion_modes,
+        "fusion_base_score": str(
+            getattr(args, "fusion_base_score", "not_configured")
+        ),
+        "fusion_base_score_active": selected_score_mode == "feature_rejector_fusion",
+        "knn_ood_enabled": knn_enabled,
+        "knn_support_bank_source": (
+            "known_supervised_training_features"
+            if knn_bank is not None
+            else "not_constructed"
+        ),
+        "knn_support_bank_size": (
+            int(len(knn_bank["features"]))
+            if knn_bank is not None and "features" in knn_bank
+            else 0
+        ),
+        "threshold_policy": str(
+            policy_type if policy_type is not None else getattr(args, "threshold_policy", "unknown")
+        ),
+        "threshold_source": threshold_source,
+        "threshold_calibration_dataset": str(calibration_dataset_source),
         "test_labels_used_for_training_or_calibration": False,
     }
 
@@ -233,6 +477,7 @@ def discovery_training_requirements(args):
         or args.alpha_discovery_feature_consistency > 0.0
         or args.alpha_discovery_rejection_consistency > 0.0
         or args.alpha_discovery_rejection_score_consistency > 0.0
+        or args.alpha_discovery_rejection_rank_consistency > 0.0
         or args.alpha_discovery_projection_consistency > 0.0
         or args.alpha_discovery_unknown > 0.0
         or args.alpha_discovery_energy > 0.0
@@ -278,7 +523,45 @@ def discovery_training_requirements(args):
     return uses_discovery_regularizer, uses_mixed_pu
 
 
-def parse_args(argv=None):
+def resolve_mixed_pool_known_prior(value):
+    """Validate a protocol-specified PU class prior without inspecting pool labels."""
+    if value is None or str(value).strip().lower() == "auto":
+        raise ValueError(
+            "Mixed-pool PU training requires an explicit, protocol-specified "
+            "--discovery-uncertainty-known-prior. Automatic inference from "
+            "mixed-pool identities is disabled to prevent label leakage."
+        )
+    try:
+        prior = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            "--discovery-uncertainty-known-prior must be a value in (0, 1)."
+        ) from exc
+    if not 0.0 < prior < 1.0:
+        raise ValueError("--discovery-uncertainty-known-prior must be in (0, 1).")
+    return prior
+
+
+def resolve_joint_known_class_prior(args, resolved_mixed_pool_prior=None):
+    """Resolve the unified-assignment prior without reading mixed-pool labels."""
+    if not args.joint_prior_aware_assignments:
+        return None
+    if not args.joint_discovery:
+        raise ValueError("--joint-prior-aware-assignments requires --joint-discovery.")
+    if args.joint_space != "unified":
+        raise ValueError(
+            "--joint-prior-aware-assignments requires --joint-space unified."
+        )
+    if args.discovery_pool_mode != "mixed":
+        raise ValueError(
+            "--joint-prior-aware-assignments requires --discovery-pool-mode mixed."
+        )
+    if resolved_mixed_pool_prior is not None:
+        return float(resolved_mixed_pool_prior)
+    return resolve_mixed_pool_known_prior(args.discovery_uncertainty_known_prior)
+
+
+def build_parser():
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -311,6 +594,14 @@ def parse_args(argv=None):
         )
         p.add_argument("--batch-size", type=int, default=64)
         p.add_argument("--num-workers", type=int, default=4)
+        p.add_argument(
+            "--fail-on-collapsed-known-features",
+            action="store_true",
+            help=(
+                "For teacher/student training, stop at the first epoch whose "
+                "known-selection encoder features are non-finite or collapsed."
+            ),
+        )
         p.add_argument("--backbone", default="resnet18")
         p.add_argument("--teacher-backbone", default=None)
         p.add_argument("--student-backbone", default=None)
@@ -329,9 +620,9 @@ def parse_args(argv=None):
             type=float,
             default=1.0,
             help=(
-                "Multiply the learning rate of the student encoder only. "
-                "Values below 1 preserve pretrained features during fine-tuning; "
-                "default 1.0 keeps the historical behavior."
+                "Multiply the encoder learning rate for teacher/student training "
+                "while keeping heads at --lr. Values below 1 use smaller encoder "
+                "updates; default 1.0 keeps the historical behavior."
             ),
         )
         p.add_argument(
@@ -438,11 +729,19 @@ def parse_args(argv=None):
         p.add_argument("--discovery-pool-mode", choices=["unknown", "mixed"], default="unknown")
         p.add_argument(
             "--rejector-pool-selection",
-            choices=["all", "high_risk", "weighted_boundary"],
+            choices=[
+                "all",
+                "high_risk",
+                "weighted_boundary",
+                "weighted_risk",
+                "weighted_neighbor_risk",
+            ],
             default="all",
             help=(
-                "Use all discovery samples, only high-risk pseudo-unknowns, or "
-                "all samples with extra weight on prototype-boundary candidates."
+                "Use all discovery samples, only high-risk pseudo-unknowns, all "
+                "samples with extra weight on prototype-boundary candidates, or "
+                "all samples with continuous label-free risk weights, or the same "
+                "weights stabilized by feature-neighbor risk consensus."
             ),
         )
         p.add_argument("--rejector-candidate-ratio", type=float, default=0.25)
@@ -451,19 +750,29 @@ def parse_args(argv=None):
             type=float,
             default=2.0,
             help=(
-                "Additional weight assigned to selected candidates when "
-                "--rejector-pool-selection=weighted_boundary; weights are normalized "
-                "to mean one before nnPU training."
+                "Maximum relative weight assigned to high-risk mixed-pool samples "
+                "when using a weighted rejector pool; weights are normalized to "
+                "mean one before nnPU training."
             ),
         )
         p.add_argument(
             "--rejector-training",
-            choices=["hard", "soft_pu", "nnpu"],
+            choices=["hard", "soft_pu", "nnpu", "class_holdout"],
             default="hard",
             help=(
                 "Hard binary rejector for a pure unknown pool, heuristic soft-PU, "
-                "or non-negative PU risk on a mixed unlabeled pool. Mixed pools "
+                "non-negative PU risk on a mixed unlabeled pool, or known-only "
+                "leave-one-class-out surrogate-unknown training. Mixed pools "
                 "cannot use hard labels for all samples."
+            ),
+        )
+        p.add_argument(
+            "--rejector-class-holdout-max-classes",
+            type=int,
+            default=0,
+            help=(
+                "Maximum number of known classes used as holdout folds for "
+                "--rejector-training class_holdout; 0 uses every known class."
             ),
         )
         p.add_argument("--rejector-pu-iterations", type=int, default=4)
@@ -629,10 +938,83 @@ def parse_args(argv=None):
     p.add_argument("--weight-decay", type=float, default=1e-4)
     p.add_argument("--alpha-unc", type=float, default=0.1)
     p.add_argument(
+        "--teacher-ema-decay",
+        type=float,
+        default=0.0,
+        help=(
+            "Opt-in per-step EMA shadow for known-only CIFAR-100 teachers. "
+            "Saves an additional teacher_ema.pt while preserving teacher.pt."
+        ),
+    )
+    p.add_argument(
+        "--mixup-alpha",
+        type=float,
+        default=0.0,
+        help=(
+            "Opt-in teacher-only MixUp strength. Requires the confidence uncertainty "
+            "target and disables hard-label teacher auxiliaries."
+        ),
+    )
+    p.add_argument(
+        "--cifar-randaugment-ops",
+        type=int,
+        default=0,
+        help=(
+            "Opt-in CIFAR teacher RandAugment operation count; only supported by "
+            "known-only CIFAR-100 teacher training."
+        ),
+    )
+    p.add_argument(
+        "--cifar-randaugment-magnitude",
+        type=int,
+        default=9,
+        help="RandAugment magnitude in [0, 31] when --cifar-randaugment-ops is positive.",
+    )
+    p.add_argument(
+        "--paired-teacher-loader-rng",
+        action="store_true",
+        help=(
+            "Use a dedicated seeded DataLoader RNG for paired known-only teacher "
+            "runs, independent of model/dropout RNG."
+        ),
+    )
+    p.add_argument(
+        "--known-only-teacher-data",
+        action="store_true",
+        help=(
+            "Build CIFAR teacher train/validation loaders without constructing "
+            "an unknown-pool or test dataset."
+        ),
+    )
+    p.add_argument(
+        "--known-monitor-split",
+        action="store_true",
+        help=(
+            "For known-only CIFAR-100 teacher/student training, reserve a fixed, "
+            "class-stratified monitor subset separate from checkpoint selection."
+        ),
+    )
+    p.add_argument(
+        "--freeze-encoder",
+        action="store_true",
+        help="Freeze teacher encoder parameters and BatchNorm running statistics; train heads only.",
+    )
+    p.add_argument(
         "--alpha-rejection-known-ce",
         type=float,
         default=0.0,
         help="Known-class CE weight for the optional rejection branch.",
+    )
+    p.add_argument(
+        "--rejection-gradient-conflict-mode",
+        choices=["off", "project_auxiliary", "project_auxiliary_componentwise"],
+        default="off",
+        help=(
+            "Opt-in projection of rejection auxiliary gradients that conflict "
+            "with known-support rejection gradients; componentwise mode routes "
+            "each auxiliary loss separately. Requires an independent rejection "
+            "encoder and is disabled by default."
+        ),
     )
     p.add_argument(
         "--rejection-known-ce-decay-start-epoch",
@@ -742,10 +1124,106 @@ def parse_args(argv=None):
             "regresses the frozen teacher head output instead of a label-derived target."
         ),
     )
+    p.add_argument(
+        "--structure-feature-dim",
+        type=int,
+        default=0,
+        help=(
+            "Dimension of the independent structure representation used by "
+            "the shared model interface; disabled by default."
+        ),
+    )
+    p.add_argument(
+        "--alpha-structure-supcon",
+        type=float,
+        default=0.0,
+        help=(
+            "Weight of supervised contrastive loss on the independent "
+            "structure representation; disabled by default."
+        ),
+    )
     p.add_argument("--teacher-ckpt", default="./runs/teacher.pt")
 
     p = sub.add_parser("train_student")
     add_common(p)
+    p.add_argument(
+        "--known-only-student-data",
+        action="store_true",
+        help="Construct only known-class CIFAR train/validation datasets; do not build unknown pool or test datasets.",
+    )
+    p.add_argument(
+        "--known-monitor-split",
+        action="store_true",
+        help=(
+            "For known-only CIFAR-100 teacher/student training, reserve a fixed, "
+            "class-stratified monitor subset separate from checkpoint selection."
+        ),
+    )
+    p.add_argument(
+        "--allow-discovery-label-diagnostics",
+        action="store_true",
+        help=(
+            "Expose known/novel and raw class labels from the unlabeled discovery "
+            "pool to per-epoch diagnostics. These labels do not enter the loss, "
+            "but using them breaks a sealed-label protocol; disabled by default."
+        ),
+    )
+    p.add_argument(
+        "--dedicated-student-loader-rng",
+        action="store_true",
+        help=(
+            "Give the shuffled student train loader its own seeded RNG for sample order "
+            "and worker seeds, isolated from model RNG consumption."
+        ),
+    )
+    p.add_argument(
+        "--save-student-training-state",
+        action="store_true",
+        help=(
+            "Opt in to epoch-boundary continuation snapshots. Supported only for "
+            "known-only CIFAR-100 CE/standard-KD runs with --num-workers 0."
+        ),
+    )
+    p.add_argument(
+        "--resume-student-training-state",
+        default=None,
+        help=(
+            "Resume a supported known-only student run from a saved epoch-boundary "
+            "training-state snapshot; all recipe settings except total epochs must match."
+        ),
+    )
+    p.add_argument(
+        "--rejection-gradient-conflict-mode",
+        choices=["off", "project_auxiliary", "project_auxiliary_componentwise"],
+        default="off",
+        help=(
+            "Opt-in projection of rejection auxiliary gradients that conflict "
+            "with known-support rejection gradients; componentwise mode routes "
+            "each auxiliary loss separately. Requires an independent rejection "
+            "encoder and is disabled by default."
+        ),
+    )
+    p.add_argument(
+        "--alpha-rejection-episode-pseudonovel",
+        type=float,
+        default=0.0,
+        help=(
+            "Known-only episode-conditioned pseudo-novel rejection weight; "
+            "disabled by default."
+        ),
+    )
+    p.add_argument(
+        "--rejection-episode-holdout-fraction",
+        type=float,
+        default=0.25,
+        help="Fraction of batch-present known classes held out as pseudo-novel queries.",
+    )
+    p.add_argument(
+        "--rejection-episode-uncertainty-weight",
+        type=float,
+        default=1.0,
+        help="Relative high-uncertainty weight for episode pseudo-novel queries.",
+    )
     p.add_argument(
         "--alpha-rejection-superclass-supcon",
         type=float,
@@ -889,6 +1367,61 @@ def parse_args(argv=None):
     p.add_argument("--alpha-kd", type=float, default=1.0)
     p.add_argument("--alpha-feat-kd", type=float, default=0.0)
     p.add_argument(
+        "--alpha-centered-feat-kd",
+        type=float,
+        default=0.0,
+        help=(
+            "Weight class-centered feature KD on known labelled batches; "
+            "disabled by default and separate from ordinary projection KD."
+        ),
+    )
+    p.add_argument(
+        "--alpha-class-center-feat-kd",
+        type=float,
+        default=0.0,
+        help=(
+            "Weight labelled class-center feature KD on known batches; "
+            "disabled by default and separate from within-class feature KD."
+        ),
+    )
+    p.add_argument(
+        "--alpha-classification-view-consistency",
+        type=float,
+        default=0.0,
+        help=(
+            "Known-label two-augmentation consistency weight on shared student "
+            "classification features; disabled by default."
+        ),
+    )
+    p.add_argument(
+        "--paired-classification-views",
+        action="store_true",
+        help=(
+            "Use a paired two-view known-training loader. Set this for both "
+            "control and treatment when auditing classification view consistency."
+        ),
+    )
+    p.add_argument(
+        "--alpha-class-holdout-proxy",
+        type=float,
+        default=0.0,
+        help=(
+            "Known-only shared-feature proxy that holds out labelled classes "
+            "from the current support prototypes; disabled by default."
+        ),
+    )
+    p.add_argument("--class-holdout-proxy-fraction", type=float, default=0.25)
+    p.add_argument("--class-holdout-proxy-margin", type=float, default=0.2)
+    p.add_argument(
+        "--alpha-relational-kd",
+        type=float,
+        default=0.0,
+        help=(
+            "Known-batch distance-wise relational KD weight on classification "
+            "backbone features; disabled by default."
+        ),
+    )
+    p.add_argument(
         "--alpha-rejection-kd",
         type=float,
         default=0.0,
@@ -899,6 +1432,33 @@ def parse_args(argv=None):
         type=float,
         default=0.0,
         help="Cosine feature-KD weight for the optional rejection branch.",
+    )
+    p.add_argument(
+        "--alpha-rejection-relational-kd",
+        type=float,
+        default=0.0,
+        help=(
+            "Batch-wise relational KD weight from teacher classification features "
+            "to the student rejection representation; disabled by default."
+        ),
+    )
+    p.add_argument(
+        "--alpha-rejection-confidence-relational-kd",
+        type=float,
+        default=0.0,
+        help=(
+            "Confidence-gated relational KD weight from teacher classification "
+            "features to the student rejection representation; disabled by default."
+        ),
+    )
+    p.add_argument(
+        "--rejection-relational-kd-drop-quantile",
+        type=float,
+        default=0.25,
+        help=(
+            "Fraction of lowest-confidence known training examples excluded "
+            "from confidence-gated rejection relational KD."
+        ),
     )
     p.add_argument(
         "--rejection-feature-kd-weighting",
@@ -974,15 +1534,54 @@ def parse_args(argv=None):
     )
     p.add_argument(
         "--kd-mode",
-        choices=["standard", "uncertainty"],
+        choices=[
+            "standard",
+            "uncertainty",
+            "decoupled",
+            "uncertainty_decoupled",
+            "quality_aware",
+            "uncertainty_target_repair",
+            "teacher_error_repair",
+            "uncertainty_error_repair",
+            "confidence_target_repair",
+            "selective",
+        ],
         default="standard",
         help=(
             "Logits-KD treatment. standard is the current default control; "
             "uncertainty is an explicit opt-in ablation because it is not yet "
-            "a validated core method."
+            "a validated core method; decoupled separates target and non-target "
+            "relations, and uncertainty_decoupled gates only non-target relations."
+            " quality_aware uses the labelled teacher true-class confidence to "
+            "downweight unreliable soft targets; selective keeps only teacher-"
+            "correct soft targets; uncertainty_target_repair moves uncertain "
+            "teacher targets toward the verified known label."
+            " uncertainty_error_repair applies that repair only to teacher-"
+            "wrong known samples; teacher_error_repair fully corrects only those rows. "
+            "confidence_target_repair blends the detached teacher target toward "
+            "the known label using the teacher true-class confidence."
         ),
     )
     p.add_argument("--alpha-supcon", type=float, default=0.1)
+    p.add_argument(
+        "--structure-feature-dim",
+        type=int,
+        default=0,
+        help=(
+            "Dimension of the independent structure representation used only "
+            "for candidate clustering; it does not change rejection scoring "
+            "or threshold calibration."
+        ),
+    )
+    p.add_argument(
+        "--alpha-structure-supcon",
+        type=float,
+        default=0.0,
+        help=(
+            "Weight of supervised contrastive loss on the independent "
+            "structure representation."
+        ),
+    )
     p.add_argument(
         "--alpha-raw-supcon",
         type=float,
@@ -1137,6 +1736,24 @@ def parse_args(argv=None):
     )
     p.add_argument("--uncertainty-weight-min", type=float, default=None)
     p.add_argument("--uncertainty-weight-max", type=float, default=None)
+    p.add_argument(
+        "--kd-quality-floor",
+        type=float,
+        default=0.25,
+        help="Minimum teacher true-class confidence used by quality-aware KD.",
+    )
+    p.add_argument(
+        "--kd-quality-power",
+        type=float,
+        default=1.0,
+        help="Exponent applied to teacher true-class confidence for quality-aware KD.",
+    )
+    p.add_argument(
+        "--kd-quality-weight-mode",
+        choices=["raw", "mean_normalized"],
+        default="mean_normalized",
+        help="Scale convention for quality-aware KD weights.",
+    )
     p.add_argument("--teacher-ckpt", default="./runs/teacher.pt")
     p.add_argument("--student-ckpt", default="./runs/student.pt")
     p.add_argument(
@@ -1172,6 +1789,27 @@ def parse_args(argv=None):
             "Align the scalar uncertainty/rejection-risk proxy across two "
             "augmentations of each discovery-pool sample."
         ),
+    )
+    p.add_argument(
+        "--alpha-discovery-rejection-rank-consistency",
+        type=float,
+        default=0.0,
+        help=(
+            "Preserve pairwise uncertainty-risk ordering across two views "
+            "inside the candidate boundary gate without aligning absolute scores."
+        ),
+    )
+    p.add_argument(
+        "--discovery-rejection-rank-gap",
+        type=float,
+        default=0.05,
+        help="Minimum detached risk difference required to supervise a pair.",
+    )
+    p.add_argument(
+        "--discovery-rejection-rank-max-pairs",
+        type=int,
+        default=2048,
+        help="Maximum candidate pairs used by cross-view risk ranking consistency.",
     )
     p.add_argument(
         "--alpha-discovery-projection-consistency",
@@ -1612,10 +2250,11 @@ def parse_args(argv=None):
     )
     p.add_argument(
         "--discovery-uncertainty-known-prior",
-        default="auto",
+        default=None,
         help=(
-            "Known proportion in the mixed discovery pool for PU uncertainty "
-            "training, or 'auto' to measure it after dataset splitting and limiting."
+            "Protocol-specified known proportion in the mixed discovery pool for "
+            "PU uncertainty training. Must be supplied explicitly; do not infer "
+            "it from per-sample mixed-pool identities."
         ),
     )
     p.add_argument(
@@ -2156,6 +2795,16 @@ def parse_args(argv=None):
     add_common(p)
     p.add_argument("--student-ckpt", default="./runs/student.pt")
     p.add_argument(
+        "--structure-feature-dim",
+        type=int,
+        default=0,
+        help=(
+            "Dimension of the independent structure representation used only "
+            "for candidate clustering; it does not change rejection scoring "
+            "or threshold calibration."
+        ),
+    )
+    p.add_argument(
         "--novel-head-ckpt",
         default="",
         help="Optional novel_head.pt from joint discovery training; enables novel/novel_pca clustering features.",
@@ -2181,6 +2830,8 @@ def parse_args(argv=None):
             "projection_pca",
             "feature",
             "feature_pca",
+            "structure",
+            "structure_pca",
             "novel",
             "novel_pca",
             "unified",
@@ -2190,8 +2841,9 @@ def parse_args(argv=None):
         help=(
             "Representation used for clustering; feature_pca is the default "
             "because it improves clustering quality without changing the "
-            "rejection score or known-coverage calibration. Use projection_pca "
-            "as the controlled ablation."
+            "rejection score or known-coverage calibration. structure_pca "
+            "uses the independent structure representation and also leaves "
+            "rejection scoring and known-coverage calibration unchanged."
         ),
     )
     p.add_argument(
@@ -2229,10 +2881,37 @@ def parse_args(argv=None):
         action="store_true",
         help="Skip clustering and report only open-set detection metrics.",
     )
+    p.add_argument(
+        "--save-candidate-pool",
+        action="store_true",
+        help=(
+            "Save a label-free candidate set and aligned raw features from the "
+            "evaluated discovery pool for later frozen-pool analysis."
+        ),
+    )
+    p.add_argument(
+        "--boundary-uncertainty-band-multiplier",
+        type=float,
+        default=0.0,
+        help=(
+            "Apply a validation-only uncertainty residual within this many "
+            "score standard deviations of the original rejection threshold. "
+            "Zero preserves the historical score path."
+        ),
+    )
+    p.add_argument(
+        "--boundary-uncertainty-alpha",
+        type=float,
+        default=0.0,
+        help=(
+            "Strength of the standardized head-uncertainty residual used by "
+            "the boundary-only score adjustment."
+        ),
+    )
     p.add_argument("--threshold-percentile", type=float, default=95.0)
     p.add_argument(
         "--threshold-policy",
-        choices=["global", "class_conditional", "known_coverage", "open_balanced", "open_f1", "open_known_coverage"],
+        choices=["global", "class_conditional", "class_conditional_shrinkage", "known_coverage", "open_balanced", "open_f1", "open_known_coverage"],
         default="global",
         help="Use a known-only threshold, matched known coverage, class thresholds, or an open-validation operating point.",
     )
@@ -2243,6 +2922,15 @@ def parse_args(argv=None):
         help="Target known acceptance rate for --threshold-policy known_coverage.",
     )
     p.add_argument("--threshold-min-class-samples", type=int, default=5)
+    p.add_argument(
+        "--threshold-shrinkage-kappa",
+        type=float,
+        default=20.0,
+        help=(
+            "Shrink class-conditional validation thresholds toward the global "
+            "threshold with n/(n+kappa)."
+        ),
+    )
     p.add_argument(
         "--save-calibration-scores",
         action="store_true",
@@ -2263,6 +2951,7 @@ def parse_args(argv=None):
             "uncertainty_consensus",
             "knn_support",
             "open_knn_support",
+            "risk_diversity",
         ],
         default="none",
         help=(
@@ -2320,6 +3009,8 @@ def parse_args(argv=None):
             "normalized_entropy_knn_conflict",
             "feature_norm",
             "normalized_entropy_feature_norm",
+            "hierarchical_entropy",
+            "normalized_hierarchical_entropy",
             "normalized_entropy_mahalanobis_knn",
             "gaussian_nll",
             "openmax",
@@ -2334,6 +3025,7 @@ def parse_args(argv=None):
             "feature_rejector_fusion",
             "feature_rejector_uncertainty_fusion",
             "feature_rejector_uncertainty_conjunction",
+            "feature_rejector_uncertainty_rank_fusion",
             "virtual_rejector",
             "known_support",
             "known_conformal",
@@ -2442,6 +3134,11 @@ def parse_args(argv=None):
     p = sub.add_parser("inspect_data")
     add_common(p)
     p.add_argument("--sample-count", type=int, default=5)
+    return parser
+
+
+def parse_args(argv=None):
+    parser = build_parser()
     args = parser.parse_args(argv)
     resolve_transform_profile(args)
     return args
@@ -2494,7 +3191,10 @@ def load_checkpoint(
     device,
     expected_known_classes=None,
     expected_novel_classes=None,
+    load_mode="full",
 ):
+    if load_mode not in {"full", "classification_only"}:
+        raise ValueError("load_mode must be 'full' or 'classification_only'")
     ckpt = torch.load(path, map_location=device)
     if expected_known_classes is not None or expected_novel_classes is not None:
         checkpoint_known = ckpt.get("known_classes")
@@ -2518,7 +3218,57 @@ def load_checkpoint(
                 "Checkpoint novel_classes do not match the current split. "
                 f"checkpoint={list(checkpoint_novel)} current={list(expected_novel_classes)}"
             )
-    model.load_state_dict(ckpt["model"])
+    state_dict = ckpt["model"]
+    if load_mode == "full":
+        incompatible = model.load_state_dict(state_dict)
+        if incompatible.missing_keys or incompatible.unexpected_keys:
+            raise ValueError(
+                "full checkpoint load has incompatible keys: "
+                f"missing={incompatible.missing_keys}, "
+                f"unexpected={incompatible.unexpected_keys}"
+            )
+        loaded_keys = list(state_dict.keys())
+        missing_keys = []
+        unexpected_keys = []
+    else:
+        prefixes = (
+            "encoder",
+            "classifier",
+            "projector",
+            "uncertainty_head",
+            "structure_projector",
+        )
+        selected = {
+            key: value
+            for key, value in state_dict.items()
+            if any(key == prefix or key.startswith(prefix + ".") for prefix in prefixes)
+        }
+        if not selected:
+            raise ValueError("classification_only checkpoint load found no classification keys")
+        incompatible = model.load_state_dict(selected, strict=False)
+        loaded_keys = list(selected.keys())
+        missing_keys = list(incompatible.missing_keys)
+        unexpected_keys = list(incompatible.unexpected_keys)
+        if unexpected_keys:
+            raise ValueError(
+                "classification_only checkpoint load has unexpected keys: "
+                f"{unexpected_keys}"
+            )
+        forbidden_loaded = [
+            key for key in loaded_keys
+            if not any(key == prefix or key.startswith(prefix + ".") for prefix in prefixes)
+        ]
+        if forbidden_loaded:
+            raise AssertionError(
+                "classification_only load selected rejection keys: "
+                + ", ".join(forbidden_loaded)
+            )
+    ckpt["_load_audit"] = {
+        "mode": load_mode,
+        "loaded_keys": loaded_keys,
+        "missing_keys": missing_keys,
+        "unexpected_keys": unexpected_keys,
+    }
     return ckpt
 
 
@@ -2648,6 +3398,199 @@ def save_command_config(run_dir, command: str, config: dict) -> None:
     save_json(run_dir / f"{command}_config.json", config)
 
 
+def save_feature_rejector_artifact(
+    run_dir,
+    rejector,
+    args,
+    outputs_test,
+    outputs_val,
+    outputs_open_val,
+    support_model=None,
+):
+    """Persist the fitted feature rejector and its formal-run score arrays.
+
+    Discovery reports historically contained the final scores but not the
+    fitted rejector that produced them.  That made view-stability audits
+    depend on refitting a new rejector and therefore prevented strict
+    reproduction of the formal run.  This additive artifact keeps the
+    existing scoring path unchanged while making the fitted object reusable.
+    """
+    if rejector is None:
+        return None
+    run_dir = Path(run_dir)
+    score_payload = {}
+    input_payload = {}
+    input_keys = rejection_feature_input_keys(str(args.rejector_feature_mode))
+    persisted_split_names = []
+    for name, outputs in (
+        ("test", outputs_test),
+        ("validation", outputs_val),
+        ("open_validation", outputs_open_val),
+    ):
+        if outputs is None:
+            continue
+        missing_keys = [key for key in input_keys if key not in outputs]
+        if missing_keys:
+            raise ValueError(
+                f"cannot persist rejector recompute inputs for {name}; missing: "
+                + ", ".join(missing_keys)
+            )
+        if "feature_rejector_score" not in outputs:
+            raise ValueError(
+                f"cannot persist rejector artifact for {name}; missing "
+                "feature_rejector_score"
+            )
+        score = np.asarray(outputs["feature_rejector_score"], dtype=np.float64).reshape(-1)
+        if score.shape[0] != len(outputs["features"]):
+            raise ValueError(
+                f"rejector score {name} is not row-aligned with features"
+            )
+        persisted_split_names.append(name)
+        score_payload[f"{name}_feature_rejector_score"] = score
+        for key in input_keys:
+            values = np.asarray(outputs[key])
+            if values.shape[:1] != (len(outputs["features"]),):
+                raise ValueError(
+                    f"rejector input {name}:{key} is not row-aligned with features"
+                )
+            input_payload[f"{name}_{key}"] = values
+        if "source_index" in outputs:
+            source_index = np.asarray(outputs["source_index"], dtype=np.int64).reshape(-1)
+            score_payload[f"{name}_source_index"] = source_index
+            input_payload[f"{name}_source_index"] = source_index
+    if not persisted_split_names or not score_payload:
+        raise ValueError("cannot persist rejector artifact without score arrays")
+
+    support_required = str(args.rejector_feature_mode) in {
+        "support_augmented",
+        "predicted_support_augmented",
+        "support_uncertainty_augmented",
+        "rejection_support_uncertainty_augmented",
+        "rejection_support_augmented",
+        "rejection_balanced_support_augmented",
+        "rejection_support_logit_augmented",
+        "prototype_support_augmented",
+    }
+    if support_required and support_model is None:
+        raise ValueError(
+            f"feature mode {args.rejector_feature_mode!r} requires a support model"
+        )
+
+    model_path = run_dir / "feature_rejector.pkl"
+    with model_path.open("wb") as handle:
+        pickle.dump(rejector, handle, protocol=pickle.HIGHEST_PROTOCOL)
+
+    inputs_path = run_dir / "feature_rejector_inputs.npz"
+    np.savez_compressed(inputs_path, **input_payload)
+    scores_path = run_dir / "feature_rejector_scores.npz"
+    np.savez_compressed(scores_path, **score_payload)
+
+    support_model_path = None
+    support_model_sha256 = None
+    if support_model is not None:
+        required_support_keys = {"classes", "centers", "radii", "quantile"}
+        missing_support_keys = required_support_keys.difference(support_model)
+        if missing_support_keys:
+            raise ValueError(
+                "support model artifact is missing keys: "
+                + ", ".join(sorted(missing_support_keys))
+            )
+        support_model_path = run_dir / "feature_rejector_support_model.npz"
+        np.savez_compressed(
+            support_model_path,
+            classes=np.asarray(support_model["classes"], dtype=np.int64),
+            centers=np.asarray(support_model["centers"], dtype=np.float32),
+            radii=np.asarray(support_model["radii"], dtype=np.float32),
+            quantile=np.asarray(float(support_model["quantile"]), dtype=np.float64),
+        )
+        support_model_sha256 = hashlib.sha256(
+            support_model_path.read_bytes()
+        ).hexdigest()
+
+    metadata = {
+        "artifact_version": 3,
+        "format": "python_pickle",
+        "model_file": model_path.name,
+        "model_sha256": hashlib.sha256(model_path.read_bytes()).hexdigest(),
+        "rejector_class": type(rejector).__name__,
+        "rejector_module": type(rejector).__module__,
+        "feature_mode": str(args.rejector_feature_mode),
+        "score_mode": str(args.score_mode),
+        "training": str(args.rejector_training),
+        "discovery_pool_mode": str(args.discovery_pool_mode),
+        "known_prior": (
+            float(args.rejector_known_prior)
+            if args.rejector_training == "nnpu"
+            else None
+        ),
+        "nnpu_risk_mode": (
+            str(args.rejector_nnpu_risk)
+            if args.rejector_training == "nnpu"
+            else None
+        ),
+        "nnpu_model_type": (
+            str(args.rejector_nnpu_model)
+            if args.rejector_training == "nnpu"
+            else None
+        ),
+        "score_file": scores_path.name if score_payload else None,
+        "score_sha256": hashlib.sha256(scores_path.read_bytes()).hexdigest(),
+        "score_arrays": sorted(score_payload),
+        "recompute_input_file": inputs_path.name if input_payload else None,
+        "recompute_input_sha256": hashlib.sha256(inputs_path.read_bytes()).hexdigest(),
+        "recompute_input_arrays": sorted(input_payload),
+        "recompute_input_keys": list(input_keys),
+        "support_model_file": (
+            support_model_path.name if support_model_path is not None else None
+        ),
+        "support_model_sha256": support_model_sha256,
+        "support_model_format": "npz_class_conditional_cosine_boundary"
+        if support_model_path is not None
+        else None,
+        "support_model_required_for_recompute": support_required,
+        "config_file": "config.json",
+        "test_labels_used_for_fitting": False,
+        "recompute_ready": bool(
+            model_path.exists()
+            and inputs_path.exists()
+            and scores_path.exists()
+            and bool(score_payload)
+            and (not support_required or support_model_path is not None)
+        ),
+        "restorable": bool(
+            model_path.exists()
+            and inputs_path.exists()
+            and scores_path.exists()
+            and bool(score_payload)
+            and (not support_required or support_model_path is not None)
+        ),
+    }
+    metadata_path = run_dir / "feature_rejector.json"
+    save_json(metadata_path, metadata)
+    return {
+        "metadata_file": metadata_path.name,
+        "model_file": model_path.name,
+        "score_file": metadata["score_file"],
+        "recompute_input_file": metadata["recompute_input_file"],
+        "support_model_file": metadata["support_model_file"],
+        "model_sha256": metadata["model_sha256"],
+        "restorable": metadata["restorable"],
+    }
+
+
+def freeze_encoder_parameters(model) -> int:
+    """Freeze an encoder module and return the number of frozen parameters."""
+    encoder = getattr(model, "encoder", None)
+    if not isinstance(encoder, torch.nn.Module):
+        raise ValueError("freeze-encoder requires a model with an encoder module")
+    parameters = list(encoder.parameters())
+    if not parameters:
+        raise ValueError("cannot freeze an encoder with no parameters")
+    for parameter in parameters:
+        parameter.requires_grad_(False)
+    return sum(parameter.numel() for parameter in parameters)
+
+
 def build_encoder_optimizer_groups(encoder, base_lr: float, layer_decay: float = 1.0):
     """Build optional layer-wise LR groups without changing the default path."""
     if not 0.0 < layer_decay <= 1.0:
@@ -2687,6 +3630,92 @@ def build_encoder_optimizer_groups(encoder, base_lr: float, layer_decay: float =
         {"params": grouped[depth], "lr": base_lr * (layer_decay ** depth)}
         for depth in sorted(grouped)
     ]
+
+
+def build_teacher_optimizer_groups(model, base_lr: float, encoder_lr_scale: float = 1.0):
+    """Keep teacher heads at the base LR while optionally scaling encoder updates."""
+    encoder_lr_scale = float(encoder_lr_scale)
+    if not np.isfinite(encoder_lr_scale) or encoder_lr_scale < 0.0:
+        raise ValueError("encoder_lr_scale must be finite and non-negative")
+    encoders = [model.encoder]
+    rejection_encoder = getattr(model, "rejection_encoder", None)
+    if rejection_encoder is not None:
+        encoders.append(rejection_encoder)
+    encoder_ids = {
+        id(parameter)
+        for encoder in encoders
+        for parameter in encoder.parameters()
+    }
+    groups = []
+    for encoder in encoders:
+        groups.extend(
+            build_encoder_optimizer_groups(
+                encoder, base_lr=float(base_lr) * encoder_lr_scale
+            )
+        )
+    head_parameters = [
+        parameter
+        for parameter in model.parameters()
+        if id(parameter) not in encoder_ids and parameter.requires_grad
+    ]
+    if head_parameters:
+        groups.append({"params": head_parameters, "lr": float(base_lr)})
+    return groups
+
+
+def enforce_known_representation_health(
+    args, epoch: int, geometry_stats: dict, history: list, train_stats: dict | None = None
+):
+    """Optionally stop a training run as soon as known-selection features collapse."""
+    if not getattr(args, "fail_on_collapsed_known_features", False):
+        return
+    collapsed = (
+        int(geometry_stats.get("geometry_samples", 0)) <= 0
+        or not bool(geometry_stats.get("feature_finite", False))
+        or bool(geometry_stats.get("feature_is_collapsed", True))
+    )
+    gradient_norm = None if train_stats is None else train_stats.get(
+        "ce_encoder_gradient_norm_first_batch"
+    )
+    gradient_failed = (
+        getattr(args, "fail_on_collapsed_known_features", False)
+        and (
+            gradient_norm is None
+            or not np.isfinite(float(gradient_norm))
+            or float(gradient_norm) <= 0.0
+        )
+    )
+    if not collapsed and not gradient_failed:
+        return
+
+    failure_path = Path(args.work_dir) / "known_representation_guard_failure.json"
+    if failure_path.exists():
+        raise FileExistsError(
+            "refusing to overwrite an existing known-representation guard record: "
+            f"{failure_path}"
+        )
+    ensure_dir(failure_path.parent)
+    save_json(
+        failure_path,
+        {
+            "status": "aborted_known_representation_collapse",
+            "command": str(args.command),
+            "failed_epoch": int(epoch),
+            "selection_geometry": geometry_stats,
+            "training_ce_encoder_gradient_norm_first_batch": gradient_norm,
+            "failure_reason": (
+                "collapsed_or_nonfinite_selection_features" if collapsed
+                else "zero_or_nonfinite_first_batch_ce_encoder_gradient"
+            ),
+            "config": vars(args),
+            "completed_epoch_history": history,
+            "monitor_accessed": False,
+        },
+    )
+    raise RuntimeError(
+        f"known-only representation/CE-gradient health check failed at epoch {epoch}; "
+        f"training stopped and failure record saved to {failure_path}"
+    )
 
 
 def scheduled_weight(
@@ -2968,21 +3997,450 @@ def _calibrate_discovery_threshold(
             percentile=args.threshold_percentile,
             min_samples=args.threshold_min_class_samples,
         )
+    elif args.threshold_policy == "class_conditional_shrinkage":
+        threshold = calibrate_shrunk_class_thresholds(
+            scores_val,
+            outputs_val["logits"].argmax(axis=1),
+            num_classes,
+            percentile=args.threshold_percentile,
+            min_samples=args.threshold_min_class_samples,
+            shrinkage_kappa=args.threshold_shrinkage_kappa,
+        )
     else:
         threshold = calibrate_threshold(scores_val, percentile=args.threshold_percentile)
-    return threshold, {
+    class_counts = np.bincount(
+        np.asarray(outputs_val["logits"]).argmax(axis=1), minlength=int(num_classes)
+    )
+    threshold_values = np.asarray(threshold, dtype=float).reshape(-1)
+    threshold_report = {
         "type": f"known_val_{args.threshold_policy}",
         "percentile": args.threshold_percentile,
         "min_class_samples": args.threshold_min_class_samples,
     }
+    if args.threshold_policy == "class_conditional_shrinkage":
+        global_threshold = calibrate_threshold(
+            scores_val, percentile=args.threshold_percentile
+        )
+        eligible = class_counts >= max(int(args.threshold_min_class_samples), 1)
+        threshold_report.update(
+            {
+                "shrinkage_kappa": float(args.threshold_shrinkage_kappa),
+                "global_threshold": float(global_threshold),
+                "eligible_class_count": int(eligible.sum()),
+                "class_count_min": int(class_counts.min()),
+                "class_count_median": float(np.median(class_counts)),
+                "class_count_max": int(class_counts.max()),
+                "threshold_min": float(threshold_values.min()),
+                "threshold_median": float(np.median(threshold_values)),
+                "threshold_max": float(threshold_values.max()),
+                "threshold_mean_abs_delta_from_global": float(
+                    np.mean(np.abs(threshold_values - global_threshold))
+                ),
+            }
+        )
+    return threshold, {
+        **threshold_report,
+    }
+
+
+def _threshold_values_for_outputs(outputs, threshold):
+    """Expand a global or class-conditional threshold to sample level."""
+    predicted_class = np.asarray(outputs["logits"]).argmax(axis=1)
+    threshold_array = np.asarray(threshold)
+    if threshold_array.ndim == 0:
+        return np.full(len(predicted_class), float(threshold_array), dtype=float)
+    if threshold_array.ndim == 1 and len(threshold_array) > 0:
+        return threshold_array[np.clip(predicted_class, 0, len(threshold_array) - 1)]
+    raise ValueError("threshold must be a scalar or non-empty class threshold vector")
+
+
+def _fit_boundary_uncertainty_state(args, scores_val, outputs_val, threshold):
+    """Fit validation-only statistics for a local uncertainty score residual."""
+    band_multiplier = float(args.boundary_uncertainty_band_multiplier)
+    alpha = float(args.boundary_uncertainty_alpha)
+    report = {
+        "enabled": bool(band_multiplier > 0.0 and alpha != 0.0),
+        "band_multiplier": band_multiplier,
+        "alpha": alpha,
+        "baseline_threshold": (
+            threshold.tolist() if isinstance(threshold, np.ndarray) else float(threshold)
+        ),
+    }
+    if not report["enabled"]:
+        return {"enabled": False}, report
+    uncertainty = np.asarray(outputs_val["head_uncertainty"], dtype=float).reshape(-1)
+    scores = np.asarray(scores_val, dtype=float).reshape(-1)
+    if len(uncertainty) != len(scores) or not np.isfinite(uncertainty).all():
+        raise ValueError("boundary uncertainty statistics require finite aligned validation arrays")
+    unc_mean = float(uncertainty.mean())
+    unc_std = max(float(uncertainty.std(ddof=1)), 1e-6)
+    score_std = max(float(scores.std(ddof=1)), 1e-6)
+    state = {
+        "enabled": True,
+        "band_multiplier": band_multiplier,
+        "alpha": alpha,
+        "uncertainty_mean": unc_mean,
+        "uncertainty_std": unc_std,
+        "score_std": score_std,
+        "threshold": np.asarray(threshold, dtype=float).copy(),
+    }
+    report.update(
+        {
+            "uncertainty_mean": unc_mean,
+            "uncertainty_std": unc_std,
+            "score_std": score_std,
+        }
+    )
+    return state, report
+
+
+def _apply_boundary_uncertainty_scores(scores, outputs, state):
+    """Add a small uncertainty residual only inside the calibrated boundary band."""
+    scores = np.asarray(scores, dtype=float).reshape(-1)
+    if not state.get("enabled", False):
+        return scores.copy(), np.zeros(len(scores), dtype=bool)
+    uncertainty = np.asarray(outputs["head_uncertainty"], dtype=float).reshape(-1)
+    if len(uncertainty) != len(scores) or not np.isfinite(uncertainty).all():
+        raise ValueError("boundary uncertainty adjustment requires finite aligned arrays")
+    threshold = _threshold_values_for_outputs(outputs, state["threshold"])
+    boundary = np.abs(scores - threshold) <= state["band_multiplier"] * state["score_std"]
+    modified = scores.copy()
+    uncertainty_z = (uncertainty - state["uncertainty_mean"]) / state["uncertainty_std"]
+    modified[boundary] += state["alpha"] * state["score_std"] * uncertainty_z[boundary]
+    return modified, boundary
+
+
+def _apply_boundary_uncertainty_calibration(
+    args,
+    scores_val,
+    outputs_val,
+    scores_open_val,
+    outputs_open_val,
+    threshold,
+    threshold_policy_report,
+):
+    """Calibrate and apply the local uncertainty residual without test labels."""
+    state, report = _fit_boundary_uncertainty_state(
+        args, scores_val, outputs_val, threshold
+    )
+    raw_val = np.asarray(scores_val, dtype=float).copy()
+    modified_val, val_boundary = _apply_boundary_uncertainty_scores(
+        raw_val, outputs_val, state
+    )
+    raw_open = None if scores_open_val is None else np.asarray(scores_open_val, dtype=float).copy()
+    modified_open = None
+    open_boundary = None
+    if raw_open is not None and outputs_open_val is not None:
+        modified_open, open_boundary = _apply_boundary_uncertainty_scores(
+            raw_open, outputs_open_val, state
+        )
+    if state["enabled"]:
+        known_mask = np.asarray(outputs_val["is_known"], dtype=bool)
+        modified_threshold, modified_policy = _calibrate_discovery_threshold(
+            args,
+            modified_val,
+            outputs_val,
+            modified_open,
+            outputs_open_val,
+            len(np.unique(np.asarray(outputs_val["labels"])[known_mask])),
+        )
+        report.update(
+            {
+                "validation_boundary_count": int(val_boundary.sum()),
+                "open_validation_boundary_count": (
+                    None if open_boundary is None else int(open_boundary.sum())
+                ),
+                "modified_threshold": (
+                    modified_threshold.tolist()
+                    if isinstance(modified_threshold, np.ndarray)
+                    else float(modified_threshold)
+                ),
+                "threshold_policy_after_adjustment": modified_policy,
+            }
+        )
+        return (
+            modified_val,
+            modified_open,
+            modified_threshold,
+            modified_policy,
+            state,
+            report,
+            raw_val,
+            raw_open,
+        )
+    report["threshold_policy_after_adjustment"] = threshold_policy_report
+    return (
+        raw_val,
+        raw_open,
+        threshold,
+        threshold_policy_report,
+        state,
+        report,
+        raw_val,
+        raw_open,
+    )
+
+
+def build_known_only_teacher_bundle(args):
+    """Construct only known-class train/validation views for CIFAR teacher fitting."""
+    known_classes, novel_classes = make_class_split(
+        list(range(100)), args.num_known, args.seed, args.split_path
+    )
+    profile = "cifar" if args.transform_profile == "auto" else args.transform_profile
+    train_transform = build_transforms(
+        args.image_size,
+        train=True,
+        profile=profile,
+        cifar_stats="cifar100",
+        cifar_randaugment_ops=args.cifar_randaugment_ops,
+        cifar_randaugment_magnitude=args.cifar_randaugment_magnitude,
+    )
+    validation_transform = build_transforms(
+        args.image_size, train=False, profile=profile, cifar_stats="cifar100"
+    )
+    train_full = OpenSetCIFAR100(
+        args.data_root,
+        known_classes,
+        train=True,
+        transform=train_transform,
+        download=args.download,
+        include_unknown=False,
+    )
+    validation_full = OpenSetCIFAR100(
+        args.data_root,
+        known_classes,
+        train=True,
+        transform=validation_transform,
+        download=args.download,
+        include_unknown=False,
+    )
+    known_to_index = {int(label): index for index, label in enumerate(known_classes)}
+    known_labels = [
+        known_to_index[int(train_full.base.targets[source_index])]
+        for source_index in train_full.allowed_indices
+    ]
+    monitor_indices = None
+    if getattr(args, "known_monitor_split", False):
+        train_indices, validation_indices, monitor_indices = (
+            split_known_train_selection_monitor_indices(known_labels, seed=args.seed)
+        )
+    else:
+        stratification_labels = (
+            known_labels if args.known_split_mode == "stratified" else None
+        )
+        train_indices, validation_indices = split_known_indices(
+            len(train_full), val_ratio=0.1, seed=args.seed, labels=stratification_labels
+        )
+    return SimpleNamespace(
+        train=Subset(train_full, train_indices),
+        val=Subset(validation_full, validation_indices),
+        monitor=(Subset(validation_full, monitor_indices) if monitor_indices is not None else None),
+        known_classes=known_classes,
+        novel_classes=novel_classes,
+    )
+
+
+def known_only_role_source_hashes(bundle):
+    """Hash ordered CIFAR source identities for the opt-in sealed-monitor path."""
+    if getattr(bundle, "monitor", None) is None:
+        raise ValueError("known monitor role hashes require a reserved monitor subset")
+    result = {}
+    for role in ("train", "val", "monitor"):
+        source_keys = dataset_source_keys(getattr(bundle, role))
+        payload = json.dumps(source_keys, ensure_ascii=False, separators=(",", ":"), default=str)
+        result[role] = hashlib.sha256(payload.encode("utf-8")).hexdigest().upper()
+    return result
+
+
+def build_known_only_student_bundle(args):
+    """Construct only CIFAR known-class train/validation views for student fitting."""
+    known_classes, novel_classes = make_class_split(
+        list(range(100)), args.num_known, args.seed, args.split_path
+    )
+    profile = "cifar" if args.transform_profile == "auto" else args.transform_profile
+    train_full = OpenSetCIFAR100(
+        args.data_root,
+        known_classes,
+        train=True,
+        transform=build_transforms(args.image_size, train=True, profile=profile, cifar_stats="cifar100"),
+        download=args.download,
+        include_unknown=False,
+    )
+    validation_full = OpenSetCIFAR100(
+        args.data_root,
+        known_classes,
+        train=True,
+        transform=build_transforms(args.image_size, train=False, profile=profile, cifar_stats="cifar100"),
+        download=args.download,
+        include_unknown=False,
+    )
+    known_to_index = {int(label): index for index, label in enumerate(known_classes)}
+    known_labels = [
+        known_to_index[int(train_full.base.targets[source_index])]
+        for source_index in train_full.allowed_indices
+    ]
+    monitor_indices = None
+    if getattr(args, "known_monitor_split", False):
+        train_indices, validation_indices, monitor_indices = (
+            split_known_train_selection_monitor_indices(known_labels, seed=args.seed)
+        )
+    else:
+        stratification_labels = known_labels if args.known_split_mode == "stratified" else None
+        train_indices, validation_indices = split_known_indices(
+            len(train_full), val_ratio=0.1, seed=args.seed, labels=stratification_labels
+        )
+    return SimpleNamespace(
+        train=Subset(train_full, train_indices),
+        val=Subset(validation_full, validation_indices),
+        monitor=(Subset(validation_full, monitor_indices) if monitor_indices is not None else None),
+        open_val=None,
+        discovery_pool=None,
+        known_classes=known_classes,
+        novel_classes=novel_classes,
+    )
+
+
+def build_student_train_loader(dataset, args):
+    """Build the student train loader, optionally isolating its RNG stream."""
+    generator = None
+    if getattr(args, "dedicated_student_loader_rng", False):
+        generator = torch.Generator(device="cpu")
+        generator.manual_seed(int(args.seed) + 0x5F3759DF)
+    return build_loader(
+        dataset,
+        args.batch_size,
+        True,
+        args.num_workers,
+        generator=generator,
+    )
+
+
+def validate_teacher_mixup_configuration(args):
+    """Fail before dataset/model allocation on unsupported MixUp recipes."""
+    mixup_alpha = float(args.mixup_alpha)
+    if not np.isfinite(mixup_alpha) or mixup_alpha < 0.0:
+        raise ValueError("--mixup-alpha must be finite and non-negative")
+    if mixup_alpha <= 0.0:
+        return
+    if args.dataset.lower() != "cifar100" or not args.known_only_teacher_data:
+        raise ValueError(
+            "teacher MixUp currently requires CIFAR-100 and "
+            "--known-only-teacher-data"
+        )
+    if args.uncertainty_target_mode != "confidence":
+        raise ValueError(
+            "teacher MixUp currently requires --uncertainty-target-mode confidence"
+        )
+    hard_label_auxiliaries = (
+        "alpha_rejection_known_ce",
+        "alpha_rejection_supcon",
+        "alpha_rejection_center",
+        "alpha_structure_supcon",
+        "alpha_proto",
+        "alpha_center",
+        "alpha_radius",
+        "alpha_center_margin",
+        "alpha_proto_repulsion",
+        "alpha_proxy",
+        "alpha_pseudo",
+        "alpha_energy",
+        "alpha_angular",
+        "alpha_proxy_anchor",
+        "alpha_hard_proxy_margin",
+    )
+    active = [name for name in hard_label_auxiliaries if getattr(args, name) != 0.0]
+    if active:
+        raise ValueError(
+            "teacher MixUp supports only classification and confidence uncertainty "
+            f"losses; disable hard-label auxiliaries: {active}"
+        )
+
+
+def validate_teacher_randaugment_configuration(args):
+    """Reject unsupported RandAugment recipes before data/model allocation."""
+    ops = int(args.cifar_randaugment_ops)
+    magnitude = int(args.cifar_randaugment_magnitude)
+    if ops < 0:
+        raise ValueError("--cifar-randaugment-ops must be non-negative")
+    if not 0 <= magnitude <= 31:
+        raise ValueError("--cifar-randaugment-magnitude must be in [0, 31]")
+    if ops > 0 and (
+        args.dataset.lower() != "cifar100"
+        or not args.known_only_teacher_data
+        or args.num_workers <= 0
+        or not args.paired_teacher_loader_rng
+    ):
+        raise ValueError(
+            "teacher RandAugment requires CIFAR-100, --known-only-teacher-data, "
+            "--num-workers > 0, and --paired-teacher-loader-rng so augmentation "
+            "RNG stays isolated from model RNG"
+        )
+
+
+def validate_teacher_ema_configuration(args):
+    decay = float(args.teacher_ema_decay)
+    if not np.isfinite(decay) or decay < 0.0 or decay >= 1.0:
+        raise ValueError("--teacher-ema-decay must be finite and in [0, 1)")
+    if decay > 0.0 and (
+        args.dataset.lower() != "cifar100" or not args.known_only_teacher_data
+    ):
+        raise ValueError(
+            "teacher EMA currently requires CIFAR-100 and --known-only-teacher-data"
+        )
 
 
 def fit_teacher(args):
+    if args.structure_feature_dim < 0:
+        raise ValueError("--structure-feature-dim must be non-negative")
+    if not np.isfinite(args.encoder_lr_scale) or args.encoder_lr_scale < 0.0:
+        raise ValueError("--encoder-lr-scale must be finite and non-negative")
+    if args.alpha_structure_supcon > 0.0 and args.structure_feature_dim <= 0:
+        raise ValueError(
+            "--alpha-structure-supcon requires --structure-feature-dim > 0"
+        )
+    validate_teacher_mixup_configuration(args)
+    validate_teacher_randaugment_configuration(args)
+    validate_teacher_ema_configuration(args)
     set_seed(args.seed if args.model_seed is None else args.model_seed)
-    bundle = build_bundle_from_args(args)
+    mixup_numpy_rng = (
+        np.random.default_rng(args.seed + 424242) if args.mixup_alpha > 0.0 else None
+    )
+    mixup_torch_generator = None
+    if args.mixup_alpha > 0.0:
+        mixup_torch_generator = torch.Generator(device="cpu")
+        mixup_torch_generator.manual_seed(args.seed + 434343)
+    if args.known_only_teacher_data:
+        if args.dataset.lower() != "cifar100":
+            raise ValueError("--known-only-teacher-data currently supports CIFAR-100 only")
+        if (
+            getattr(args, "open_val_ratio", 0.0) != 0.0
+            or args.calibration_ratio != 0.0
+            or args.matched_discovery_pool
+            or args.limit_train != 0
+            or args.limit_val != 0
+        ):
+            raise ValueError(
+                "--known-only-teacher-data requires the full known train/validation "
+                "protocol without open validation, calibration, matched discovery, "
+                "or sample limits"
+            )
+        bundle = build_known_only_teacher_bundle(args)
+    else:
+        bundle = build_bundle_from_args(args)
     device = resolve_device(args.device)
     print(f"device: {device}")
-    train_loader = build_loader(bundle.train, args.batch_size, True, args.num_workers)
+    if args.paired_teacher_loader_rng:
+        train_loader_generator = torch.Generator(device="cpu")
+        train_loader_generator.manual_seed(args.seed + 454545)
+        train_loader = build_loader(
+            bundle.train,
+            args.batch_size,
+            True,
+            args.num_workers,
+            generator=train_loader_generator,
+        )
+    else:
+        train_loader = build_loader(bundle.train, args.batch_size, True, args.num_workers)
     val_loader = build_loader(bundle.val, args.batch_size, False, args.num_workers)
     model = build_model(
         len(bundle.known_classes),
@@ -2992,11 +4450,29 @@ def fit_teacher(args):
         pretrained=args.pretrained,
         cifar_stem=args.cifar_stem,
         rejection_feature_dim=args.rejection_feature_dim,
+        structure_feature_dim=args.structure_feature_dim,
     ).to(device)
-    optim = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=args.weight_decay)
+    teacher_ema = None
+    if args.teacher_ema_decay > 0.0:
+        teacher_ema = copy.deepcopy(model).to(device)
+        teacher_ema.eval()
+        for parameter in teacher_ema.parameters():
+            parameter.requires_grad_(False)
+    if args.freeze_encoder:
+        freeze_encoder_parameters(model)
+        args.freeze_bn_stats = True
+    optim = torch.optim.AdamW(
+        build_teacher_optimizer_groups(
+            model, base_lr=args.lr, encoder_lr_scale=args.encoder_lr_scale
+        ),
+        weight_decay=args.weight_decay,
+    )
     best_acc = -1.0
     best_state = None
     best_epoch = 0
+    ema_best_acc = -1.0
+    ema_best_state = None
+    ema_best_epoch = 0
     history = []
     for epoch in range(args.epochs):
         angular_weight = scheduled_weight(
@@ -3013,6 +4489,7 @@ def fit_teacher(args):
             alpha_rejection_known_ce=args.alpha_rejection_known_ce,
             alpha_rejection_supcon=args.alpha_rejection_supcon,
             alpha_rejection_center=args.alpha_rejection_center,
+            alpha_structure_supcon=args.alpha_structure_supcon,
             alpha_proto=args.alpha_proto,
             alpha_center=args.alpha_center,
             alpha_radius=args.alpha_radius,
@@ -3040,19 +4517,44 @@ def fit_teacher(args):
             alpha_hard_proxy_margin=args.alpha_hard_proxy_margin,
             hard_proxy_margin=args.hard_proxy_margin,
             freeze_bn_stats=args.freeze_bn_stats,
+            mixup_alpha=args.mixup_alpha,
+            mixup_numpy_rng=mixup_numpy_rng,
+            mixup_torch_generator=mixup_torch_generator,
+            ema_model=teacher_ema,
+            ema_decay=args.teacher_ema_decay if teacher_ema is not None else 0.99,
+            audit_ce_encoder_gradient_first_batch=args.fail_on_collapsed_known_features,
         )
         stats["angular_weight"] = angular_weight
         val_stats = evaluate_classification(model, val_loader, device)
         geometry_stats = evaluate_representation_geometry(
             model, val_loader, device, len(bundle.known_classes)
         )
+        ema_val_stats = None
+        ema_geometry_stats = None
+        if teacher_ema is not None:
+            ema_val_stats = evaluate_classification(teacher_ema, val_loader, device)
+            ema_geometry_stats = evaluate_representation_geometry(
+                teacher_ema, val_loader, device, len(bundle.known_classes)
+            )
         history.append({
             "epoch": epoch + 1,
+            "training_transform": {
+                "cifar_randaugment_ops": int(args.cifar_randaugment_ops),
+                "cifar_randaugment_magnitude": int(args.cifar_randaugment_magnitude),
+            },
             "train": stats,
             "validation": val_stats,
             "validation_geometry": geometry_stats,
+            **({
+                "ema_validation": ema_val_stats,
+                "ema_validation_geometry": ema_geometry_stats,
+                "teacher_ema_decay": float(args.teacher_ema_decay),
+            } if teacher_ema is not None else {}),
         })
+        enforce_known_representation_health(args, epoch + 1, geometry_stats, history, stats)
         print(f"[teacher][{epoch+1}/{args.epochs}] {stats} {val_stats} {geometry_stats}")
+        if teacher_ema is not None:
+            print(f"[teacher-ema][{epoch+1}/{args.epochs}] {ema_val_stats} {ema_geometry_stats}")
         if args.save_epoch_checkpoints:
             epoch_dir = ensure_dir(args.work_dir)
             save_checkpoint(
@@ -3068,13 +4570,23 @@ def fit_teacher(args):
             best_acc = val_stats["known_acc"]
             best_state = copy.deepcopy(model.state_dict())
             best_epoch = epoch + 1
+        if teacher_ema is not None and ema_val_stats["known_acc"] > ema_best_acc:
+            ema_best_acc = ema_val_stats["known_acc"]
+            ema_best_state = copy.deepcopy(teacher_ema.state_dict())
+            ema_best_epoch = epoch + 1
     if best_state is not None:
         model.load_state_dict(best_state)
     run_dir = ensure_dir(args.work_dir)
     save_command_config(
         run_dir,
         args.command,
-        {**vars(args), "best_epoch": best_epoch, "best_val_known_acc": best_acc},
+        {
+            **vars(args), "best_epoch": best_epoch, "best_val_known_acc": best_acc,
+            **({"known_monitor_role_source_key_sha256": known_only_role_source_hashes(bundle)}
+               if getattr(args, "known_monitor_split", False) else {}),
+            **({"ema_best_epoch": ema_best_epoch, "ema_best_val_known_acc": ema_best_acc}
+               if teacher_ema is not None else {}),
+        },
     )
     save_json(run_dir / "train_history.json", history)
     proto_loader = build_loader(bundle.train, args.batch_size, False, args.num_workers)
@@ -3094,11 +4606,76 @@ def fit_teacher(args):
             "gaussian_stats": gaussian_stats,
         },
     )
+    if teacher_ema is not None and ema_best_state is not None:
+        teacher_ema.load_state_dict(ema_best_state)
+        # Persist the selected EMA weights before the comparatively expensive
+        # prototype/Gaussian-statistics passes. If finalization is interrupted,
+        # the trained model remains recoverable and auditable.
+        ema_checkpoint_path = run_dir / "teacher_ema.pt"
+        save_checkpoint(
+            teacher_ema,
+            ema_checkpoint_path,
+            extra={
+                "known_classes": list(bundle.known_classes),
+                "novel_classes": list(bundle.novel_classes),
+                "ema_decay": float(args.teacher_ema_decay),
+                "ema_best_epoch": int(ema_best_epoch),
+                "finalization_complete": False,
+            },
+        )
+        ema_prototypes = collect_prototypes(
+            teacher_ema, proto_loader, device, len(bundle.known_classes)
+        ).cpu()
+        ema_gaussian_stats = collect_diagonal_gaussian_stats(
+            teacher_ema, proto_loader, device, len(bundle.known_classes)
+        )
+        ema_gaussian_stats = {
+            key: torch.as_tensor(value, dtype=torch.float32)
+            for key, value in ema_gaussian_stats.items()
+        }
+        save_checkpoint(
+            teacher_ema,
+            ema_checkpoint_path,
+            extra={
+                "known_classes": list(bundle.known_classes),
+                "novel_classes": list(bundle.novel_classes),
+                "prototypes": ema_prototypes,
+                "gaussian_stats": ema_gaussian_stats,
+                "ema_decay": float(args.teacher_ema_decay),
+                "ema_best_epoch": int(ema_best_epoch),
+                "finalization_complete": True,
+            },
+        )
     torch.save({"known_classes": list(bundle.known_classes), "novel_classes": list(bundle.novel_classes)}, run_dir / "split.pt")
     print(f"saved to {ckpt_path} (best_epoch={best_epoch}, best_val_known_acc={best_acc:.4f})")
 
 
 def fit_student(args):
+    validate_resume_configuration(args)
+    if args.structure_feature_dim < 0:
+        raise ValueError("--structure-feature-dim must be non-negative")
+    if args.alpha_rejection_episode_pseudonovel < 0.0:
+        raise ValueError("--alpha-rejection-episode-pseudonovel must be non-negative")
+    if not 0.0 < args.rejection_episode_holdout_fraction < 1.0:
+        raise ValueError("--rejection-episode-holdout-fraction must be in (0, 1)")
+    if args.rejection_episode_uncertainty_weight < 0.0:
+        raise ValueError("--rejection-episode-uncertainty-weight must be non-negative")
+    if args.alpha_rejection_episode_pseudonovel > 0.0 and args.rejection_feature_dim <= 0:
+        raise ValueError(
+            "--alpha-rejection-episode-pseudonovel requires --rejection-feature-dim > 0"
+        )
+    if (
+        args.rejection_gradient_conflict_mode != "off"
+        and not args.independent_rejection_encoder
+    ):
+        raise ValueError(
+            "--rejection-gradient-conflict-mode requires "
+            "--independent-rejection-encoder"
+        )
+    if args.alpha_structure_supcon > 0.0 and args.structure_feature_dim <= 0:
+        raise ValueError(
+            "--alpha-structure-supcon requires --structure-feature-dim > 0"
+        )
     if int(getattr(args, "teacher_rejection_feature_dim", 0)) < 0:
         raise ValueError("--teacher-rejection-feature-dim must be non-negative")
     if int(getattr(args, "teacher_rejection_feature_dim", 0)) > 0 and int(args.rejection_feature_dim) <= 0:
@@ -3276,8 +4853,20 @@ def fit_student(args):
         raise ValueError(
             "reciprocal-point discovery loss requires --discovery-pool with a pure unknown pool"
         )
+    if getattr(args, "known_only_student_data", False):
+        if args.dataset.lower() != "cifar100":
+            raise ValueError("--known-only-student-data currently supports CIFAR-100 only")
+        if (args.discovery_pool or args.joint_discovery or args.open_val_ratio > 0.0
+                or args.calibration_ratio > 0.0):
+            raise ValueError(
+                "--known-only-student-data is incompatible with discovery, open validation, or calibration"
+            )
     set_seed(args.seed if args.model_seed is None else args.model_seed)
-    bundle = build_bundle_from_args(args)
+    bundle = (
+        build_known_only_student_bundle(args)
+        if getattr(args, "known_only_student_data", False)
+        else build_bundle_from_args(args)
+    )
     rejection_coarse_by_known_label = None
     if args.alpha_rejection_superclass_supcon > 0.0:
         if args.dataset.lower() != "cifar100":
@@ -3313,7 +4902,17 @@ def fit_student(args):
             )
     device = resolve_device(args.device)
     print(f"device: {device}")
-    train_loader = build_loader(bundle.train, args.batch_size, True, args.num_workers)
+    if args.alpha_classification_view_consistency > 0.0 and not args.paired_classification_views:
+        raise ValueError(
+            "--alpha-classification-view-consistency requires "
+            "--paired-classification-views"
+        )
+    train_dataset = (
+        TwoViewDataset(bundle.train, include_metadata=True)
+        if args.paired_classification_views
+        else bundle.train
+    )
+    train_loader = build_student_train_loader(train_dataset, args)
     val_loader = build_loader(bundle.val, args.batch_size, False, args.num_workers)
     open_checkpoint_loader = (
         build_loader(bundle.open_val, args.batch_size, False, args.num_workers)
@@ -3357,21 +4956,9 @@ def fit_student(args):
                 "PU discovery training requires --discovery-pool-mode mixed; "
                 "it must not treat a pure unknown pool as unlabeled mixture."
             )
-        requested_prior = str(args.discovery_uncertainty_known_prior).strip().lower()
-        if requested_prior != "auto":
-            try:
-                prior_value = float(args.discovery_uncertainty_known_prior)
-            except (TypeError, ValueError) as exc:
-                raise ValueError(
-                    "--discovery-uncertainty-known-prior must be 'auto' or a value in (0, 1)."
-                ) from exc
-            if not 0.0 < prior_value < 1.0:
-                raise ValueError("--discovery-uncertainty-known-prior must be in (0, 1).")
-        elif bundle.discovery_pool is None or known_proportion(bundle.discovery_pool) is None:
-            raise ValueError(
-                "Cannot infer the mixed-pool known prior; provide an explicit "
-                "--discovery-uncertainty-known-prior value."
-            )
+        prior_value = resolve_mixed_pool_known_prior(
+            args.discovery_uncertainty_known_prior
+        )
     if args.alpha_discovery_rejection_boundary > 0.0:
         if args.rejection_feature_dim <= 0:
             raise ValueError(
@@ -3390,11 +4977,8 @@ def fit_student(args):
             )
     resolved_discovery_uncertainty_known_prior = None
     if uses_mixed_pu:
-        measured_prior = known_proportion(bundle.discovery_pool)
-        resolved_discovery_uncertainty_known_prior = (
-            float(measured_prior)
-            if str(args.discovery_uncertainty_known_prior).strip().lower() == "auto"
-            else float(args.discovery_uncertainty_known_prior)
+        resolved_discovery_uncertainty_known_prior = float(
+            args.discovery_uncertainty_known_prior
         )
         if not 0.0 < resolved_discovery_uncertainty_known_prior < 1.0:
             raise ValueError(
@@ -3406,6 +4990,9 @@ def fit_student(args):
             f"requested={args.discovery_uncertainty_known_prior} "
             f"resolved={resolved_discovery_uncertainty_known_prior:.6f}"
         )
+    resolved_joint_known_class_prior = resolve_joint_known_class_prior(
+        args, resolved_discovery_uncertainty_known_prior
+    )
     if args.discovery_pool and bundle.discovery_pool is not None and len(bundle.discovery_pool) > 0:
         if args.discovery_knn_boundary_objective == "signed_support" and (
             args.alpha_discovery_knn_boundary > 0.0
@@ -3457,7 +5044,10 @@ def fit_student(args):
                 "for feature losses on a mixed pool."
             )
         discovery_loader = build_loader(
-            TwoViewDataset(bundle.discovery_pool, include_metadata=True),
+            TwoViewDataset(
+                bundle.discovery_pool,
+                include_metadata=args.allow_discovery_label_diagnostics,
+            ),
             args.discovery_batch_size or args.batch_size,
             True,
             args.num_workers,
@@ -3481,6 +5071,7 @@ def fit_student(args):
         pretrained=args.pretrained,
         cifar_stem=args.cifar_stem,
         rejection_feature_dim=teacher_rejection_feature_dim,
+        structure_feature_dim=args.structure_feature_dim,
     ).to(device)
     student = build_model(
         len(bundle.known_classes),
@@ -3493,6 +5084,7 @@ def fit_student(args):
         independent_rejection_encoder=args.independent_rejection_encoder,
         independent_rejection_encoder_init=args.independent_rejection_encoder_init,
         independent_rejection_input_norm=args.independent_rejection_input_norm,
+        structure_feature_dim=args.structure_feature_dim,
     ).to(device)
     if not 0.0 <= float(args.student_ema_decay) < 1.0:
         raise ValueError("--student-ema-decay must be in [0, 1)")
@@ -3679,6 +5271,73 @@ def fit_student(args):
     prototype_refresh_epochs = max(int(args.joint_prototype_refresh_epochs), 0)
     prototype_refresh_history = []
 
+    resume_path = getattr(args, "resume_student_training_state", None)
+    save_resume_state = bool(getattr(args, "save_student_training_state", False) or resume_path)
+    resume_output_path = (
+        Path(resume_path) if resume_path
+        else Path(args.work_dir) / "student_training_state.pt"
+    )
+    if save_resume_state and not resume_path and resume_output_path.exists():
+        raise FileExistsError(
+            f"refusing to overwrite existing student training state: {resume_output_path}"
+        )
+    resume_input_fingerprints = {}
+    if save_resume_state:
+        def sha256_file(input_path):
+            value = hashlib.sha256()
+            with input_path.open("rb") as handle:
+                for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                    value.update(chunk)
+            return value.hexdigest().upper()
+
+        for input_name, input_path in (
+            ("split", Path(args.split_path) if args.split_path else None),
+            ("teacher_checkpoint", Path(teacher_ckpt)),
+        ):
+            if input_path is not None:
+                if not input_path.is_file():
+                    raise FileNotFoundError(f"student resume input not found: {input_path}")
+                resume_input_fingerprints[input_name] = sha256_file(input_path)
+    start_epoch = 0
+    if resume_path:
+        state_path = Path(resume_path)
+        if not state_path.is_file():
+            raise FileNotFoundError(f"student training-state checkpoint not found: {state_path}")
+        resume_state = torch.load(state_path, map_location="cpu", weights_only=False)
+        if not isinstance(resume_state, dict):
+            raise ValueError("student training-state checkpoint must be a mapping")
+        expected_fingerprint = recipe_fingerprint(args)
+        if resume_state.get("format_version") != 1:
+            raise ValueError("unsupported student training-state format")
+        if resume_state.get("recipe_fingerprint") != expected_fingerprint:
+            raise ValueError("student resume recipe does not match the saved training state")
+        if resume_state.get("runtime_signature") != runtime_signature():
+            raise ValueError("student resume runtime differs from the saved training state")
+        if resume_state.get("input_fingerprints") != resume_input_fingerprints:
+            raise ValueError("student resume split or teacher checkpoint content has changed")
+        if (resume_state.get("known_classes") != list(bundle.known_classes)
+                or resume_state.get("novel_classes") != list(bundle.novel_classes)):
+            raise ValueError("student resume class lists do not match the current data split")
+        start_epoch = int(resume_state.get("next_epoch", -1))
+        if not 0 <= start_epoch <= int(args.epochs):
+            raise ValueError("student resume epoch is outside the requested training horizon")
+        required_state = {
+            "student", "optimizer", "rng", "history", "best_state",
+            "best_selection_score", "best_acc", "best_epoch",
+        }
+        if not required_state.issubset(resume_state):
+            raise ValueError("student training-state checkpoint is incomplete")
+        student.load_state_dict(resume_state["student"], strict=True)
+        optim.load_state_dict(resume_state["optimizer"])
+        history = resume_state["history"]
+        best_state = resume_state["best_state"]
+        best_selection_score = float(resume_state["best_selection_score"])
+        best_acc = float(resume_state["best_acc"])
+        best_epoch = int(resume_state["best_epoch"])
+        if len(history) != start_epoch:
+            raise ValueError("student resume history length does not match the next epoch")
+        restore_rng_state(resume_state["rng"], train_loader.generator)
+
     def sync_pseudo_target_novel_head():
         """Keep the EMA pseudo-label head aligned with refreshed prototypes."""
         if joint_pseudo_target_novel_head is None or novel_head is None:
@@ -3709,7 +5368,7 @@ def fit_student(args):
         and prototype_warmup == 0
     ):
         prototype_init_stats = refresh_novel_prototypes(0, "initial")
-    for epoch in range(args.epochs):
+    for epoch in range(start_epoch, args.epochs):
         if (
             novel_head is not None
             and args.joint_prototype_init in {"kmeans", "kmeans_candidates"}
@@ -3889,6 +5548,20 @@ def fit_student(args):
             alpha_rejection_known_ce=(
                 args.alpha_rejection_known_ce * rejection_known_ce_scale
             ),
+            alpha_rejection_episode_pseudonovel=(
+                args.alpha_rejection_episode_pseudonovel
+            ),
+            rejection_episode_holdout_fraction=(
+                args.rejection_episode_holdout_fraction
+            ),
+            rejection_episode_uncertainty_weight=(
+                args.rejection_episode_uncertainty_weight
+            ),
+            rejection_episode_seed=(
+                args.seed + 1000003 * (epoch + 1)
+                if args.alpha_rejection_episode_pseudonovel > 0.0
+                else None
+            ),
             alpha_rejection_supcon=args.alpha_rejection_supcon,
             alpha_rejection_superclass_supcon=args.alpha_rejection_superclass_supcon,
             rejection_coarse_by_known_label=rejection_coarse_by_known_label,
@@ -3898,6 +5571,13 @@ def fit_student(args):
             rejection_variance_floor=args.rejection_variance_floor,
             alpha_rejection_kd=args.alpha_rejection_kd,
             alpha_rejection_feat_kd=args.alpha_rejection_feat_kd,
+            alpha_rejection_relational_kd=args.alpha_rejection_relational_kd,
+            alpha_rejection_confidence_relational_kd=(
+                args.alpha_rejection_confidence_relational_kd
+            ),
+            rejection_relational_kd_drop_quantile=(
+                args.rejection_relational_kd_drop_quantile
+            ),
             rejection_feature_kd_weighting=args.rejection_feature_kd_weighting,
             alpha_discovery_rejection_pu_feature_margin=(
                 args.alpha_discovery_rejection_pu_feature_margin
@@ -3910,8 +5590,19 @@ def fit_student(args):
             ),
             alpha_kd=args.alpha_kd,
             alpha_feat_kd=args.alpha_feat_kd,
+            alpha_centered_feat_kd=args.alpha_centered_feat_kd,
+            alpha_class_center_feat_kd=args.alpha_class_center_feat_kd,
+            alpha_class_holdout_proxy=args.alpha_class_holdout_proxy,
+            class_holdout_proxy_fraction=args.class_holdout_proxy_fraction,
+            class_holdout_proxy_margin=args.class_holdout_proxy_margin,
+            alpha_relational_kd=args.alpha_relational_kd,
+            alpha_classification_view_consistency=(
+                args.alpha_classification_view_consistency
+            ),
+            paired_classification_views=args.paired_classification_views,
             alpha_supcon=args.alpha_supcon,
             alpha_raw_supcon=args.alpha_raw_supcon,
+            alpha_structure_supcon=args.alpha_structure_supcon,
             alpha_proto=args.alpha_proto,
             alpha_center=args.alpha_center,
             alpha_radius=args.alpha_radius,
@@ -3947,7 +5638,13 @@ def fit_student(args):
             uncertainty_weight_mode=args.uncertainty_weight_mode,
             uncertainty_weight_min=args.uncertainty_weight_min,
             uncertainty_weight_max=args.uncertainty_weight_max,
+            kd_quality_floor=args.kd_quality_floor,
+            kd_quality_power=args.kd_quality_power,
+            kd_quality_weight_mode=args.kd_quality_weight_mode,
             audit_loss_gradients=args.audit_loss_gradients,
+            audit_ce_encoder_gradient_first_batch=args.fail_on_collapsed_known_features,
+            allow_discovery_label_diagnostics=args.allow_discovery_label_diagnostics,
+            rejection_gradient_conflict_mode=args.rejection_gradient_conflict_mode,
             discovery_loader=discovery_loader,
             alpha_discovery=args.alpha_discovery,
             alpha_discovery_feature_consistency=args.alpha_discovery_feature_consistency,
@@ -3955,6 +5652,11 @@ def fit_student(args):
             alpha_discovery_rejection_score_consistency=(
                 args.alpha_discovery_rejection_score_consistency
             ),
+            alpha_discovery_rejection_rank_consistency=(
+                args.alpha_discovery_rejection_rank_consistency
+            ),
+            discovery_rejection_rank_gap=args.discovery_rejection_rank_gap,
+            discovery_rejection_rank_max_pairs=args.discovery_rejection_rank_max_pairs,
             alpha_discovery_projection_consistency=args.alpha_discovery_projection_consistency,
             alpha_discovery_unknown=args.alpha_discovery_unknown,
             alpha_discovery_energy=args.alpha_discovery_energy,
@@ -4143,15 +5845,7 @@ def fit_student(args):
             joint_pseudo_target_model=joint_pseudo_target_model,
             joint_pseudo_target_novel_head=joint_pseudo_target_novel_head,
             joint_pseudo_target_decay=args.joint_pseudo_ema_decay,
-            joint_known_class_prior=(
-                (
-                    float(resolved_discovery_uncertainty_known_prior)
-                    if resolved_discovery_uncertainty_known_prior is not None
-                    else float(known_proportion(bundle.discovery_pool))
-                )
-                if args.joint_prior_aware_assignments
-                else None
-            ),
+            joint_known_class_prior=resolved_joint_known_class_prior,
             alpha_joint_novel_margin=args.alpha_joint_novel_margin,
             joint_novel_margin=args.joint_novel_margin,
             joint_candidate_gating=args.joint_candidate_gating,
@@ -4238,6 +5932,7 @@ def fit_student(args):
                 else None
             ),
         })
+        enforce_known_representation_health(args, epoch + 1, geometry_stats, history, stats)
         print(
             f"[student][{epoch+1}/{args.epochs}] {stats} {val_stats} "
             f"{geometry_stats} checkpoint_selection={selection_score:.6f}"
@@ -4250,6 +5945,9 @@ def fit_student(args):
                 extra={
                     "known_classes": list(bundle.known_classes),
                     "novel_classes": list(bundle.novel_classes),
+                    "training_provenance": student_checkpoint_training_provenance(
+                        args, len(bundle.known_classes)
+                    ),
                     "epoch": epoch + 1,
                     "joint_novel_head": novel_head.state_dict() if novel_head is not None else None,
                     "reciprocal_points": (
@@ -4269,6 +5967,29 @@ def fit_student(args):
             )
             best_epoch = epoch + 1
             best_open_checkpoint_stats = open_checkpoint_stats
+        if save_resume_state:
+            if train_loader.generator is None:
+                raise RuntimeError("student resume requires a dedicated train-loader generator")
+            write_resume_state(
+                resume_output_path,
+                {
+                    "format_version": 1,
+                    "recipe_fingerprint": recipe_fingerprint(args),
+                    "runtime_signature": runtime_signature(),
+                    "input_fingerprints": resume_input_fingerprints,
+                    "known_classes": list(bundle.known_classes),
+                    "novel_classes": list(bundle.novel_classes),
+                    "next_epoch": epoch + 1,
+                    "student": student.state_dict(),
+                    "optimizer": optim.state_dict(),
+                    "rng": capture_rng_state(train_loader.generator),
+                    "history": history,
+                    "best_state": best_state,
+                    "best_selection_score": best_selection_score,
+                    "best_acc": best_acc,
+                    "best_epoch": best_epoch,
+                },
+            )
     if best_state is not None:
         student.load_state_dict(best_state)
     if novel_head is not None and best_novel_head_state is not None:
@@ -4283,6 +6004,8 @@ def fit_student(args):
             **vars(args),
             "best_epoch": best_epoch,
             "best_val_known_acc": best_acc,
+            **({"known_monitor_role_source_key_sha256": known_only_role_source_hashes(bundle)}
+               if getattr(args, "known_monitor_split", False) else {}),
             "best_checkpoint_selection_score": best_selection_score,
             "best_open_checkpoint_stats": best_open_checkpoint_stats,
             "prototype_init_stats": prototype_init_stats,
@@ -4325,6 +6048,9 @@ def fit_student(args):
         extra={
             "known_classes": list(bundle.known_classes),
             "novel_classes": list(bundle.novel_classes),
+            "training_provenance": student_checkpoint_training_provenance(
+                args, len(bundle.known_classes)
+            ),
             "prototypes": prototypes,
             "gaussian_stats": gaussian_stats,
             "joint_novel_head": novel_head.state_dict() if novel_head is not None else None,
@@ -4348,8 +6074,56 @@ def fit_student(args):
 
 def discover(args):
     validate_rejector_configuration(args)
+    validate_k_free_auto_k_inputs(
+        args.cluster_k,
+        args.score_mode,
+        args.cluster_feature,
+        external_novel_head=bool(args.novel_head_ckpt),
+        auto_calibrate_score=args.auto_calibrate_score,
+    )
     set_seed(args.seed)
+    ckpt_path = resolve_input_checkpoint(args.student_ckpt, args.work_dir, "student.pt")
+    source_training_config = None
+    source_config_path = Path(ckpt_path).parent / "train_student_config.json"
+    if source_config_path.is_file():
+        source_training_config = load_json(source_config_path)
+    elif (Path(ckpt_path).parent / "config.json").is_file():
+        fallback_config = load_json(Path(ckpt_path).parent / "config.json")
+        if fallback_config.get("command") == "train_student":
+            source_training_config = fallback_config
+    checkpoint_metadata = torch.load(ckpt_path, map_location="cpu")
+    auto_k_provenance = validate_auto_k_checkpoint_provenance(
+        args.cluster_k, checkpoint_metadata, training_config=source_training_config
+    )
+    del checkpoint_metadata
     bundle = build_bundle_from_args(args)
+    known_class_coarse_ids = None
+    if args.score_mode in {"hierarchical_entropy", "normalized_hierarchical_entropy"}:
+        if (
+            args.dataset.lower() != "cifar100"
+            or not args.split_path
+            or not Path(args.split_path).is_file()
+        ):
+            raise ValueError(
+                "hierarchical entropy requires a CIFAR-100 split with taxonomy"
+            )
+        split_metadata = load_json(args.split_path)
+        fine_to_coarse = split_metadata.get("fine_to_coarse")
+        if not isinstance(fine_to_coarse, dict):
+            raise ValueError("split metadata must contain fine_to_coarse")
+        try:
+            fine_to_coarse = {
+                int(fine): int(coarse) for fine, coarse in fine_to_coarse.items()
+            }
+            known_class_coarse_ids = [
+                fine_to_coarse[int(raw_class)] for raw_class in bundle.known_classes
+            ]
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(
+                "split taxonomy does not cover all known CIFAR-100 classes"
+            ) from exc
+        if not known_class_coarse_ids:
+            raise ValueError("split taxonomy produced no known coarse classes")
     device = resolve_device(args.device)
     print(f"device: {device}")
     discovery_pool_size = (
@@ -4380,8 +6154,8 @@ def discover(args):
         independent_rejection_encoder=args.independent_rejection_encoder,
         independent_rejection_encoder_init=args.independent_rejection_encoder_init,
         independent_rejection_input_norm=args.independent_rejection_input_norm,
+        structure_feature_dim=args.structure_feature_dim,
     ).to(device)
-    ckpt_path = resolve_input_checkpoint(args.student_ckpt, args.work_dir, "student.pt")
     ckpt = load_checkpoint(
         model,
         ckpt_path,
@@ -4490,9 +6264,11 @@ def discover(args):
     support_diagnostics = {}
     uncertainty_error_calibrator = None
     uncertainty_error_calibration = None
-    if args.score_mode in {"feature_rejector", "feature_rejector_fusion", "feature_rejector_uncertainty_fusion", "feature_rejector_uncertainty_conjunction", "virtual_rejector"}:
+    feature_rejector = None
+    support_model_for_rejector = None
+    if args.score_mode in {"feature_rejector", "feature_rejector_fusion", "feature_rejector_uncertainty_fusion", "feature_rejector_uncertainty_conjunction", "feature_rejector_uncertainty_rank_fusion", "virtual_rejector"}:
         if args.rejector_training == "nnpu":
-            if args.score_mode not in {"feature_rejector", "feature_rejector_fusion", "feature_rejector_uncertainty_fusion", "feature_rejector_uncertainty_conjunction"}:
+            if args.score_mode not in {"feature_rejector", "feature_rejector_fusion", "feature_rejector_uncertainty_fusion", "feature_rejector_uncertainty_conjunction", "feature_rejector_uncertainty_rank_fusion"}:
                 raise ValueError(
                     "nnpu training is only available for feature_rejector modes"
                 )
@@ -4512,7 +6288,7 @@ def discover(args):
                         f"actual={discovery_pool_known_fraction:.6f}"
                     )
         if (
-            args.score_mode in {"feature_rejector", "feature_rejector_fusion", "feature_rejector_uncertainty_fusion", "feature_rejector_uncertainty_conjunction"}
+            args.score_mode in {"feature_rejector", "feature_rejector_fusion", "feature_rejector_uncertainty_fusion", "feature_rejector_uncertainty_conjunction", "feature_rejector_uncertainty_rank_fusion"}
             and args.rejector_strict_mixed
             and args.discovery_pool_mode == "mixed"
             and args.open_val_ratio <= 0.0
@@ -4520,15 +6296,19 @@ def discover(args):
             raise ValueError(
                 "--rejector-strict-mixed with a mixed pool requires --open-val-ratio > 0"
             )
-        if args.score_mode in {"feature_rejector", "feature_rejector_fusion", "feature_rejector_uncertainty_fusion", "feature_rejector_uncertainty_conjunction"} and (
+        if (
+            args.rejector_training != "class_holdout"
+            and args.score_mode in {"feature_rejector", "feature_rejector_fusion", "feature_rejector_uncertainty_fusion", "feature_rejector_uncertainty_conjunction", "feature_rejector_uncertainty_rank_fusion"}
+            and (
             bundle.discovery_pool is None or len(bundle.discovery_pool) == 0
+            )
         ):
             raise ValueError(
                 "feature_rejector requires a non-empty discovery pool; "
                 "use the unknown discovery pool or provide --limit-discovery"
             )
         if (
-            args.score_mode in {"feature_rejector", "feature_rejector_fusion", "feature_rejector_uncertainty_fusion", "feature_rejector_uncertainty_conjunction"}
+            args.score_mode in {"feature_rejector", "feature_rejector_fusion", "feature_rejector_uncertainty_fusion", "feature_rejector_uncertainty_conjunction", "feature_rejector_uncertainty_rank_fusion"}
             and args.rejector_strict_mixed
             and args.discovery_pool_mode == "mixed"
             and outputs_open_val is not None
@@ -4577,6 +6357,24 @@ def discover(args):
                 f"{len(rejector_known_outputs['features'])} known features and "
                 "class-boundary virtual outliers"
             )
+        elif args.rejector_training == "class_holdout":
+            feature_rejector = fit_class_holdout_rejector_ensemble(
+                rejector_known_outputs,
+                max_samples=(
+                    None
+                    if args.rejector_max_samples <= 0
+                    else args.rejector_max_samples
+                ),
+                seed=args.seed,
+                feature_mode=args.rejector_feature_mode,
+                model_type=args.rejector_model,
+                max_classes=args.rejector_class_holdout_max_classes,
+            )
+            print(
+                "class-holdout feature rejector: trained with "
+                f"{len(feature_rejector.holdout_classes_)} known-class folds and "
+                "fixed mean score aggregation"
+            )
         else:
             rejector_unknown_loader = build_loader(
                 bundle.discovery_pool, args.batch_size, False, args.num_workers
@@ -4616,32 +6414,78 @@ def discover(args):
                 attach_known_support_score(rejector_known_outputs, support_model_for_rejector)
                 attach_known_support_score(rejector_unknown_outputs, support_model_for_rejector)
             unlabeled_sample_weight = None
-            if args.rejector_pool_selection in {"high_risk", "weighted_boundary"}:
-                if args.rejector_candidate_mode in {"prototype_boundary", "confident_boundary"}:
-                    if support_model_for_rejector is None:
-                        support_model_for_rejector = fit_known_support_rejector(
-                            rejector_known_outputs, quantile=args.support_quantile
+            if args.rejector_pool_selection in {
+                "high_risk",
+                "weighted_boundary",
+                "weighted_risk",
+                "weighted_neighbor_risk",
+            }:
+                if args.rejector_pool_selection in {
+                    "weighted_risk",
+                    "weighted_neighbor_risk",
+                }:
+                    candidate_logits = torch.from_numpy(rejector_unknown_outputs["logits"])
+                    candidate_uncertainty = torch.from_numpy(
+                        rejector_unknown_outputs["head_uncertainty"]
+                    )
+                    candidate_features = torch.from_numpy(
+                        rejector_unknown_outputs["features"]
+                    )
+                    candidate_prototypes = model.classifier.weight.detach().cpu()
+                    risk = compute_uncertainty_pu_unlabeled_weights(
+                        candidate_logits,
+                        uncertainty=candidate_uncertainty,
+                        features=candidate_features,
+                        prototypes=candidate_prototypes,
+                        mode=(
+                            "distance_neighbor_consensus"
+                            if args.rejector_pool_selection == "weighted_neighbor_risk"
+                            else "distance_consensus"
+                        ),
+                        temperature=0.5,
+                        power=1.0,
+                        neighbor_k=10,
+                    ).numpy()
+                    candidate_weight = float(args.rejector_candidate_weight)
+                    if candidate_weight < 1.0:
+                        raise ValueError(
+                            "--rejector-candidate-weight must be at least 1 for weighted risk modes"
                         )
-                    candidate_features = torch.from_numpy(rejector_unknown_outputs["features"])
-                    candidate_prototypes = torch.from_numpy(support_model_for_rejector["centers"])
-                    candidate_radii = torch.from_numpy(support_model_for_rejector["radii"])
-                    if args.rejector_candidate_mode == "prototype_boundary":
-                        candidate_mask = select_prototype_boundary_candidates(
-                            candidate_features,
-                            candidate_prototypes,
-                            candidate_radii,
-                            ratio=args.rejector_candidate_ratio,
-                        ).numpy()
-                    else:
-                        candidate_mask = select_confident_boundary_candidates(
-                            candidate_features,
-                            torch.from_numpy(rejector_unknown_outputs["logits"]),
-                            candidate_prototypes,
-                            candidate_radii,
-                            ratio=args.rejector_candidate_ratio,
-                        ).numpy()
+                    unlabeled_sample_weight = (
+                        1.0 + (candidate_weight - 1.0) * risk
+                    ).astype(np.float32)
+                    print(
+                        "feature rejector continuous risk weighting: "
+                        f"min={unlabeled_sample_weight.min():.3f}, "
+                        f"mean={unlabeled_sample_weight.mean():.3f}, "
+                        f"max={unlabeled_sample_weight.max():.3f}, "
+                        f"pool retained={len(unlabeled_sample_weight)}"
+                    )
                 else:
-                    if args.rejector_candidate_mode == "mc_epistemic_head_fusion":
+                    if args.rejector_candidate_mode in {"prototype_boundary", "confident_boundary"}:
+                        if support_model_for_rejector is None:
+                            support_model_for_rejector = fit_known_support_rejector(
+                                rejector_known_outputs, quantile=args.support_quantile
+                            )
+                        candidate_features = torch.from_numpy(rejector_unknown_outputs["features"])
+                        candidate_prototypes = torch.from_numpy(support_model_for_rejector["centers"])
+                        candidate_radii = torch.from_numpy(support_model_for_rejector["radii"])
+                        if args.rejector_candidate_mode == "prototype_boundary":
+                            candidate_mask = select_prototype_boundary_candidates(
+                                candidate_features,
+                                candidate_prototypes,
+                                candidate_radii,
+                                ratio=args.rejector_candidate_ratio,
+                            ).numpy()
+                        else:
+                            candidate_mask = select_confident_boundary_candidates(
+                                candidate_features,
+                                torch.from_numpy(rejector_unknown_outputs["logits"]),
+                                candidate_prototypes,
+                                candidate_radii,
+                                ratio=args.rejector_candidate_ratio,
+                            ).numpy()
+                    elif args.rejector_candidate_mode == "mc_epistemic_head_fusion":
                         candidate_mask = select_mc_epistemic_head_candidates(
                             torch.from_numpy(rejector_unknown_outputs["epistemic"]),
                             torch.from_numpy(rejector_unknown_outputs["head_uncertainty"]),
@@ -4652,8 +6496,7 @@ def discover(args):
                             torch.from_numpy(rejector_unknown_outputs["epistemic"]),
                             torch.from_numpy(rejector_unknown_outputs["head_uncertainty"]),
                             ratio=args.rejector_candidate_ratio,
-                        )
-                        candidate_mask = candidate_mask.numpy()
+                        ).numpy()
                     else:
                         pool_logits = torch.from_numpy(rejector_unknown_outputs["logits"])
                         pool_uncertainty = torch.from_numpy(rejector_unknown_outputs["head_uncertainty"])
@@ -4663,37 +6506,37 @@ def discover(args):
                             ratio=args.rejector_candidate_ratio,
                             mode=args.rejector_candidate_mode,
                         ).numpy()
-                if int(candidate_mask.sum()) < 2:
-                    raise ValueError("rejector high-risk selection produced fewer than two samples")
-                if args.rejector_pool_selection == "high_risk":
-                    rejector_unknown_outputs = {
-                        key: value[candidate_mask]
-                        if isinstance(value, np.ndarray) and value.shape[:1] == candidate_mask.shape
-                        else value
-                        for key, value in rejector_unknown_outputs.items()
-                    }
-                    print(
-                        "feature rejector pseudo-unknown selection: "
-                        f"{int(candidate_mask.sum())}/{len(candidate_mask)} samples"
-                    )
-                else:
-                    if args.rejector_candidate_mode not in {"prototype_boundary", "confident_boundary"}:
-                        raise ValueError(
-                            "weighted_boundary requires a support-boundary candidate mode"
+                    if int(candidate_mask.sum()) < 2:
+                        raise ValueError("rejector high-risk selection produced fewer than two samples")
+                    if args.rejector_pool_selection == "high_risk":
+                        rejector_unknown_outputs = {
+                            key: value[candidate_mask]
+                            if isinstance(value, np.ndarray) and value.shape[:1] == candidate_mask.shape
+                            else value
+                            for key, value in rejector_unknown_outputs.items()
+                        }
+                        print(
+                            "feature rejector pseudo-unknown selection: "
+                            f"{int(candidate_mask.sum())}/{len(candidate_mask)} samples"
                         )
-                    candidate_weight = float(args.rejector_candidate_weight)
-                    if candidate_weight < 1.0:
-                        raise ValueError(
-                            "--rejector-candidate-weight must be at least 1 for weighted_boundary"
+                    else:
+                        if args.rejector_candidate_mode not in {"prototype_boundary", "confident_boundary"}:
+                            raise ValueError(
+                                "weighted_boundary requires a support-boundary candidate mode"
+                            )
+                        candidate_weight = float(args.rejector_candidate_weight)
+                        if candidate_weight < 1.0:
+                            raise ValueError(
+                                "--rejector-candidate-weight must be at least 1 for weighted_boundary"
+                            )
+                        unlabeled_sample_weight = np.where(
+                            candidate_mask, candidate_weight, 1.0
+                        ).astype(np.float32)
+                        print(
+                            "feature rejector soft boundary weighting: "
+                            f"{int(candidate_mask.sum())}/{len(candidate_mask)} candidates, "
+                            f"weight={candidate_weight:g}, pool retained={len(candidate_mask)}"
                         )
-                    unlabeled_sample_weight = np.where(
-                        candidate_mask, candidate_weight, 1.0
-                    ).astype(np.float32)
-                    print(
-                        "feature rejector soft boundary weighting: "
-                        f"{int(candidate_mask.sum())}/{len(candidate_mask)} candidates, "
-                        f"weight={candidate_weight:g}, pool retained={len(candidate_mask)}"
-                    )
             if args.rejector_training == "soft_pu":
                 feature_rejector = fit_pu_feature_rejector(
                     rejector_known_outputs,
@@ -4857,7 +6700,7 @@ def discover(args):
         or selected_score_mode == "classwise_unified_novel_mass"
         or selected_score_mode == "classwise_mahalanobis"
         or selected_score_mode == "feature_rejector_fusion"
-        or selected_score_mode in {"feature_rejector_uncertainty_fusion", "feature_rejector_uncertainty_conjunction"}
+        or selected_score_mode in {"feature_rejector_uncertainty_fusion", "feature_rejector_uncertainty_conjunction", "feature_rejector_uncertainty_rank_fusion"}
     )
     score_normalization = (
         fit_score_normalization(
@@ -4865,6 +6708,7 @@ def discover(args):
             proto,
             gaussian_stats if selected_score_mode != "classwise_unified_novel_mass" else None,
             include_mahalanobis=selected_score_mode != "classwise_unified_novel_mass",
+            known_class_coarse_ids=known_class_coarse_ids,
         )
         if needs_normalization or args.score_mode == "auto" or args.auto_calibrate_score
         else {}
@@ -4927,6 +6771,24 @@ def discover(args):
         ),
         "uncertainty_error": uncertainty_error_diagnostics(outputs_val),
         "validation_uncertainty_error_calibration": uncertainty_error_calibration,
+        "score_mode": selected_score_mode,
+        "hierarchical_entropy": {
+            "enabled": known_class_coarse_ids is not None,
+            "known_class_count": (
+                None if known_class_coarse_ids is None else len(known_class_coarse_ids)
+            ),
+            "coarse_class_count": (
+                None
+                if known_class_coarse_ids is None
+                else len(set(known_class_coarse_ids))
+            ),
+            "taxonomy_source": (
+                None
+                if known_class_coarse_ids is None
+                else "split_metadata.fine_to_coarse"
+            ),
+            "unknown_labels_used_for_score_or_calibration": False,
+        },
     }
     if support_diagnostics:
         calibration_report["support_radius_diagnostics"] = support_diagnostics
@@ -5028,6 +6890,7 @@ def discover(args):
             gaussian_stats=gaussian_stats,
         )
         selected_score_mode = selected["score_mode"]
+        validate_effective_score_configuration(args, selected_score_mode)
         scores_val, _ = compute_open_score(
             outputs_val,
             prototypes=proto,
@@ -5037,6 +6900,7 @@ def discover(args):
             fusion_base_score=args.fusion_base_score,
             fusion_rejector_weight=args.fusion_rejector_weight,
             uncertainty_score_weight=args.uncertainty_score_weight,
+            known_class_coarse_ids=known_class_coarse_ids,
         )
         scores_open_val = None
         if outputs_open_val is not None:
@@ -5049,6 +6913,7 @@ def discover(args):
                 fusion_base_score=args.fusion_base_score,
                 fusion_rejector_weight=args.fusion_rejector_weight,
                 uncertainty_score_weight=args.uncertainty_score_weight,
+                known_class_coarse_ids=known_class_coarse_ids,
             )
         threshold, threshold_policy_report = _calibrate_discovery_threshold(
             args,
@@ -5074,6 +6939,7 @@ def discover(args):
         calibration_report["auto_score_selection_uses_open_labels"] = False
         if selected_score_mode == "auto":
             selected_score_mode = "full"
+        validate_effective_score_configuration(args, selected_score_mode)
         scores_val, _ = compute_open_score(
             outputs_val,
             prototypes=proto,
@@ -5083,6 +6949,7 @@ def discover(args):
             fusion_base_score=args.fusion_base_score,
             fusion_rejector_weight=args.fusion_rejector_weight,
             uncertainty_score_weight=args.uncertainty_score_weight,
+            known_class_coarse_ids=known_class_coarse_ids,
         )
         scores_open_val = None
         if outputs_open_val is not None:
@@ -5095,6 +6962,7 @@ def discover(args):
                 fusion_base_score=args.fusion_base_score,
                 fusion_rejector_weight=args.fusion_rejector_weight,
                 uncertainty_score_weight=args.uncertainty_score_weight,
+                known_class_coarse_ids=known_class_coarse_ids,
             )
         threshold, threshold_policy_report = _calibrate_discovery_threshold(
             args,
@@ -5113,20 +6981,80 @@ def discover(args):
             }
         )
 
+    # Apply the optional boundary-only uncertainty adjustment after the
+    # historical score and threshold have been computed. The boundary is
+    # defined using the original validation threshold; the adjusted threshold
+    # is used only for the final decision rule.
+    raw_scores_val = np.asarray(scores_val, dtype=float).copy()
+    raw_scores_open_val = (
+        None if scores_open_val is None else np.asarray(scores_open_val, dtype=float).copy()
+    )
+    raw_threshold = threshold
+    (
+        scores_val,
+        scores_open_val,
+        threshold,
+        threshold_policy_report,
+        boundary_uncertainty_state,
+        boundary_uncertainty_report,
+        _,
+        _,
+    ) = _apply_boundary_uncertainty_calibration(
+        args,
+        raw_scores_val,
+        outputs_val,
+        raw_scores_open_val,
+        outputs_open_val,
+        raw_threshold,
+        threshold_policy_report,
+    )
+    calibration_report["boundary_uncertainty"] = boundary_uncertainty_report
+    calibration_report["threshold_policy"] = threshold_policy_report
+    calibration_report["calibrated_threshold"] = (
+        threshold.tolist() if isinstance(threshold, np.ndarray) else float(threshold)
+    )
+    calibration_report["effective_score_protocol"] = effective_score_protocol_metadata(
+        args,
+        selected_score_mode=selected_score_mode,
+        knn_bank=knn_bank,
+        threshold_policy_report=threshold_policy_report,
+        calibration_dataset_source=(
+            "independent_calibration_subset"
+            if bundle.calibration is not None
+            else "known_validation"
+        ),
+    )
+
+    raw_scores_test, _ = compute_open_score(
+        outputs_test,
+        prototypes=proto,
+        score_mode=selected_score_mode,
+        normalization=score_normalization,
+        gaussian_stats=gaussian_stats,
+        fusion_base_score=args.fusion_base_score,
+        fusion_rejector_weight=args.fusion_rejector_weight,
+        uncertainty_score_weight=args.uncertainty_score_weight,
+        known_class_coarse_ids=known_class_coarse_ids,
+    )
+    scores_test, test_boundary_mask = _apply_boundary_uncertainty_scores(
+        raw_scores_test,
+        outputs_test,
+        boundary_uncertainty_state,
+    )
+    calibration_report["boundary_uncertainty"].update(
+        {
+            "test_boundary_count": int(test_boundary_mask.sum()),
+            "test_score_adjustment_applied": bool(
+                boundary_uncertainty_state.get("enabled", False)
+            ),
+        }
+    )
+
     # Assess candidate-pool purification on the reserved open-validation split.
     # This uses its known/unknown identity labels for diagnostics only; it does
     # not change the purifier mode/ratio or use final test labels for selection.
     if outputs_open_val is not None:
-        open_val_score, _ = compute_open_score(
-            outputs_open_val,
-            prototypes=proto,
-            score_mode=selected_score_mode,
-            normalization=score_normalization,
-            gaussian_stats=gaussian_stats,
-            fusion_base_score=args.fusion_base_score,
-            fusion_rejector_weight=args.fusion_rejector_weight,
-            uncertainty_score_weight=args.uncertainty_score_weight,
-        )
+        open_val_score = np.asarray(scores_open_val, dtype=float)
         open_val_pred_class = outputs_open_val["logits"].argmax(axis=1)
         threshold_array = np.asarray(threshold)
         if threshold_array.ndim == 0:
@@ -5150,7 +7078,7 @@ def discover(args):
     result, scores_test, pred_known, detail = run_discovery(
         outputs_test,
         threshold,
-        args.num_novel,
+        args.num_novel if args.cluster_k == "oracle" else None,
         prototypes=proto,
         score_mode=selected_score_mode,
         normalization=score_normalization,
@@ -5158,6 +7086,7 @@ def discover(args):
         fusion_base_score=args.fusion_base_score,
         fusion_rejector_weight=args.fusion_rejector_weight,
         uncertainty_score_weight=args.uncertainty_score_weight,
+        known_class_coarse_ids=known_class_coarse_ids,
         cluster_k=args.cluster_k,
         cluster_method=args.cluster_method,
         cluster_feature=args.cluster_feature,
@@ -5172,6 +7101,9 @@ def discover(args):
         candidate_purify=args.candidate_purify,
         candidate_keep_ratio=args.candidate_keep_ratio,
         enable_clustering=not args.skip_clustering,
+        score_override=scores_test,
+        raw_score_override=raw_scores_test,
+        boundary_mask_override=test_boundary_mask,
     )
     # ``threshold_type`` describes the shape of the threshold (global versus
     # class-conditional).  Keep the calibration policy separately so a scalar
@@ -5180,17 +7112,100 @@ def discover(args):
     policy_report = calibration_report.get("threshold_policy", {})
     result["threshold_policy"] = policy_report.get("type", args.threshold_policy)
     result["rejector_protocol"] = calibration_report["rejector_protocol"]
+    result["effective_score_protocol"] = calibration_report[
+        "effective_score_protocol"
+    ]
     if "target_known_coverage" in policy_report:
         result["target_known_coverage"] = float(policy_report["target_known_coverage"])
         result["calibration_known_accept_rate"] = float(
             policy_report.get("known_accept_rate", float("nan"))
         )
     run_dir = ensure_dir(args.work_dir)
+    discovery_source_indices = np.arange(len(scores_test), dtype=np.int64)
+    if args.save_candidate_pool:
+        source_keys = dataset_source_keys(bundle.test)
+        if len(source_keys) != len(scores_test):
+            raise RuntimeError(
+                "candidate-pool source identities do not align with discovery outputs: "
+                f"{len(source_keys)} keys for {len(scores_test)} samples"
+            )
+        source_key_payload = json.dumps(
+            source_keys, ensure_ascii=False, separators=(",", ":"), default=str
+        ).encode("utf-8")
+        source_identity_sha256 = hashlib.sha256(source_key_payload).hexdigest()
+        checkpoint_path = Path(ckpt_path)
+        if not checkpoint_path.is_file():
+            raise FileNotFoundError(
+                "cannot export candidate-pool provenance; checkpoint is missing: "
+                f"{checkpoint_path}"
+            )
+        checkpoint_digest = hashlib.sha256(checkpoint_path.read_bytes()).hexdigest()
+        candidate_pool_arrays = build_frozen_candidate_pool_arrays(
+            outputs_test,
+            source_index=discovery_source_indices,
+            risk_score=scores_test,
+            detector_candidate_mask=~np.asarray(pred_known, dtype=bool),
+            cluster_candidate_mode=args.cluster_candidate_mode,
+            candidate_purify=args.candidate_purify,
+            candidate_keep_ratio=args.candidate_keep_ratio,
+        )
+        candidate_pool_metadata = write_frozen_candidate_pool(
+            run_dir / "candidate_pool.npz",
+            candidate_pool_arrays,
+            {
+                "dataset": str(args.dataset),
+                "split": str(args.split_path or "unspecified"),
+                "seed": int(args.seed),
+                "checkpoint_sha256": checkpoint_digest,
+                "source_identity_sha256": source_identity_sha256,
+                "source_identity_kind": "dataset_source_keys(bundle.test)",
+                "source_identity_cross_run_stable": all(
+                    bool(key) and key[0] != "dataset_object" for key in source_keys
+                ),
+                "source_identity_scope": (
+                    "stable only with the same dataset root and source ordering; "
+                    "generic dataset-object identities are process-local"
+                ),
+                "selection_config": {
+                    "score_mode": selected_score_mode,
+                    "threshold_policy": args.threshold_policy,
+                    "cluster_candidate_mode": args.cluster_candidate_mode,
+                    "candidate_purify": args.candidate_purify,
+                    "candidate_keep_ratio": float(args.candidate_keep_ratio),
+                    "threshold": (
+                        np.asarray(threshold).tolist()
+                        if np.asarray(threshold).ndim > 0
+                        else float(threshold)
+                    ),
+                },
+                "feature_config": {
+                    "classification_feature": "outputs_test.features",
+                    "projection_feature": "outputs_test.projections",
+                    "cluster_feature": args.cluster_feature,
+                    "backbone": args.student_backbone or args.backbone,
+                    "image_size": int(args.image_size),
+                    "transform_profile": args.transform_profile,
+                },
+                "export_scope": (
+                    "bundle.test evaluation pool; not an independently acquired fresh split"
+                ),
+            },
+        )
+        result["frozen_candidate_pool"] = frozen_candidate_pool_report_summary(
+            candidate_pool_arrays, candidate_pool_metadata
+        )
+        print(
+            "saved label-free frozen candidate pool: "
+            f"{run_dir / 'candidate_pool.npz'} "
+            f"(n={candidate_pool_metadata['sample_count']}, "
+            f"source_identity_sha256={source_identity_sha256})"
+        )
     save_command_config(
         run_dir,
         args.command,
         {
             **vars(args),
+            "auto_k_checkpoint_provenance": auto_k_provenance,
             "discovery_pool_semantics": (
                 (
                     "matched_oracle_filtered_novel_only; known samples are held out "
@@ -5226,15 +7241,35 @@ def discover(args):
         },
         run_dir / "split.pt",
     )
+    rejector_artifact = save_feature_rejector_artifact(
+        run_dir,
+        feature_rejector,
+        args,
+        outputs_test,
+        outputs_val,
+        outputs_open_val,
+        support_model=support_model_for_rejector,
+    )
+    if rejector_artifact is not None:
+        calibration_report["feature_rejector_artifact"] = rejector_artifact
+    result["auto_k_checkpoint_provenance"] = auto_k_provenance
     save_json(run_dir / "discovery_report.json", result)
     if args.save_calibration_scores:
         calibration_scores = np.asarray(scores_val, dtype=np.float64).reshape(-1)
+        calibration_raw_scores = np.asarray(raw_scores_val, dtype=np.float64).reshape(-1)
+        _, calibration_boundary_mask = _apply_boundary_uncertainty_scores(
+            calibration_raw_scores,
+            outputs_val,
+            boundary_uncertainty_state,
+        )
         calibration_predicted_class = np.asarray(
             outputs_val["logits"].argmax(axis=1), dtype=np.int64
         ).reshape(-1)
         calibration_source_indices = np.asarray(calibration_indices, dtype=np.int64)
         if not (
             len(calibration_scores)
+            == len(calibration_raw_scores)
+            == len(calibration_boundary_mask)
             == len(calibration_predicted_class)
             == len(calibration_source_indices)
             == len(calibration_dataset)
@@ -5245,11 +7280,27 @@ def discover(args):
         calibration_scores_path = run_dir / "calibration_scores.npz"
         export_payload = {
             "score": calibration_scores,
+            "raw_score": calibration_raw_scores,
+            "modified_score": calibration_scores,
+            "boundary_mask": calibration_boundary_mask.astype(np.int8),
             "predicted_class": calibration_predicted_class,
             "source_index": calibration_source_indices,
             "calibrated_threshold": np.asarray(threshold, dtype=np.float64),
         }
         component_exported = []
+        # Keep the known-validation component signals available for frozen,
+        # validation-only boundary audits.  These are raw signals only; no
+        # validation labels are exported and no test data enter this file.
+        for raw_key in ("feature_rejector_score", "head_uncertainty", "entropy"):
+            if raw_key in outputs_val:
+                raw = np.asarray(outputs_val[raw_key], dtype=np.float64).reshape(-1)
+                if len(raw) != len(calibration_scores):
+                    raise RuntimeError(
+                        f"calibration component export does not align: {raw_key}"
+                    )
+                output_key = f"validation_{raw_key}"
+                export_payload[output_key] = raw
+                component_exported.append(output_key)
         if selected_score_mode in {"feature_rejector_uncertainty_fusion", "feature_rejector_uncertainty_conjunction"}:
             for raw_key, stats_key, output_key in (
                 (
@@ -5276,6 +7327,31 @@ def discover(args):
                     )
                 export_payload[output_key] = z
                 component_exported.append(output_key)
+        if selected_score_mode == "feature_rejector_uncertainty_rank_fusion":
+            for raw_key, reference_key, output_key in (
+                (
+                    "feature_rejector_score",
+                    "feature_rejector_score_rank_reference",
+                    "feature_rejector_component_rank",
+                ),
+                (
+                    "head_uncertainty",
+                    "head_uncertainty_rank_reference",
+                    "uncertainty_component_rank",
+                ),
+            ):
+                reference = score_normalization.get(reference_key)
+                if raw_key not in outputs_val or reference is None:
+                    raise RuntimeError(
+                        f"rank-fusion calibration export missing component {raw_key}"
+                    )
+                ranks = empirical_rank_normalize_numpy(outputs_val[raw_key], reference)
+                if len(ranks) != len(calibration_scores):
+                    raise RuntimeError(
+                        f"rank-fusion component export does not align: {raw_key}"
+                    )
+                export_payload[output_key] = ranks
+                component_exported.append(output_key)
         np.savez_compressed(
             calibration_scores_path,
             **export_payload,
@@ -5294,8 +7370,13 @@ def discover(args):
         }
     save_json(run_dir / "calibration_report.json", calibration_report)
     save_json(run_dir / "discovery_detail.json", {
+        "source_index": discovery_source_indices.tolist(),
         "score_mode": detail["score_mode"],
         "score": detail["score"].tolist(),
+        "raw_score": detail.get("raw_score", detail["score"]).tolist(),
+        "boundary_mask": detail.get(
+            "boundary_mask", np.zeros_like(detail["score"], dtype=bool)
+        ).astype(np.int8).tolist(),
         "feature_norm": detail["feature_norm"].tolist(),
         "entropy": detail["entropy"].tolist(),
         "epistemic": detail["epistemic"].tolist(),

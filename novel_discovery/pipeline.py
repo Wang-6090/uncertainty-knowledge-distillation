@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import math
-from typing import Dict
+from typing import Dict, Sequence
 
 import numpy as np
 import torch
@@ -26,17 +26,36 @@ from tqdm import tqdm
 
 from .losses import (
     classification_loss,
+    mixup_classification_loss,
+    mixup_confidence_uncertainty_loss,
+    episode_pseudo_novel_rejection_loss,
+    sample_episode_pseudo_novel_mask,
     feature_cross_covariance_loss,
     feature_variance_floor_loss,
+    classification_view_consistency_loss,
     discovery_consistency_loss,
     discovery_scalar_consistency_loss,
+    discovery_pairwise_rank_consistency_loss,
     discovery_unknown_loss,
     discovery_view_loss,
     distillation_loss,
+    quality_aware_distillation_loss,
+    confidence_target_repair_distillation_loss,
+    uncertainty_error_repair_distillation_loss,
+    uncertainty_target_repair_distillation_loss,
+    selective_distillation_loss,
+    semantic_representation_distillation,
+    teacher_quality_weights,
+    uncertainty_decoupled_distillation_loss,
     energy_margin_loss,
     pu_unknown_energy_margin_loss,
     angular_margin_loss,
     feature_distillation_loss,
+    centered_feature_distillation_loss,
+    class_center_feature_distillation_loss,
+    class_holdout_support_margin,
+    relational_distance_distillation_loss,
+    confidence_gated_relational_distance_distillation_loss,
     hard_proxy_margin_loss,
     pseudo_unknown_loss,
     proxy_contrastive_loss,
@@ -164,6 +183,101 @@ def compute_parameter_gradient_diagnostics(
     return diagnostics
 
 
+def project_auxiliary_gradient_against_reference(
+    reference_gradients,
+    auxiliary_gradients,
+    parameters,
+    *,
+    eps: float = 1e-12,
+):
+    """Project an auxiliary parameter gradient away from a conflicting reference.
+
+    This is the two-objective PCGrad update used by the opt-in rejection
+    conflict protocol.  Only the auxiliary vector is modified: when its dot
+    product with the reference vector is negative, remove the component that
+    points against the reference.  Missing gradients are treated as zeros and
+    the returned tensors are detached so callers can assign them to
+    ``parameter.grad`` after backpropagating the remaining objective.
+    """
+    if len(reference_gradients) != len(auxiliary_gradients) or len(parameters) != len(reference_gradients):
+        raise ValueError("gradient lists and parameters must have equal length")
+    reference_parts = []
+    auxiliary_parts = []
+    for reference, auxiliary, parameter in zip(
+        reference_gradients, auxiliary_gradients, parameters
+    ):
+        zero = torch.zeros_like(parameter)
+        reference_parts.append((reference if reference is not None else zero).detach().reshape(-1))
+        auxiliary_parts.append((auxiliary if auxiliary is not None else zero).detach().reshape(-1))
+    if not reference_parts:
+        return [], {"conflict": False, "dot": 0.0, "projection_fraction": 0.0}
+    reference_vector = torch.cat(reference_parts)
+    auxiliary_vector = torch.cat(auxiliary_parts)
+    dot = float(torch.dot(reference_vector, auxiliary_vector).item())
+    reference_norm_sq = float(torch.dot(reference_vector, reference_vector).item())
+    conflict = dot < 0.0 and reference_norm_sq > float(eps)
+    projected = auxiliary_vector
+    if conflict:
+        projected = auxiliary_vector - (dot / (reference_norm_sq + float(eps))) * reference_vector
+    removed = auxiliary_vector - projected
+    auxiliary_norm = float(auxiliary_vector.norm().item())
+    projection_fraction = float(removed.norm().item() / max(auxiliary_norm, float(eps)))
+    result = []
+    offset = 0
+    for parameter in parameters:
+        count = parameter.numel()
+        result.append(projected[offset : offset + count].view_as(parameter).clone())
+        offset += count
+    return result, {
+        "conflict": bool(conflict),
+        "dot": dot,
+        "projection_fraction": projection_fraction,
+    }
+
+
+def project_auxiliary_gradients_componentwise_against_reference(
+    reference_gradients,
+    auxiliary_gradient_groups,
+    parameters,
+    *,
+    eps: float = 1e-12,
+):
+    """Route each named auxiliary gradient independently against a reference.
+
+    The aggregate rejection router first sums all auxiliary objectives.  This
+    helper keeps the same projection rule but applies it to each named
+    objective before summing, so cancellation between auxiliary terms cannot
+    hide a conflict.  It returns aggregate gradients and per-term diagnostics.
+    """
+    if not auxiliary_gradient_groups:
+        return [torch.zeros_like(parameter) for parameter in parameters], {}
+    routed = [torch.zeros_like(parameter) for parameter in parameters]
+    diagnostics = {}
+    for name, gradients in auxiliary_gradient_groups.items():
+        projected, details = project_auxiliary_gradient_against_reference(
+            reference_gradients,
+            gradients,
+            parameters,
+            eps=eps,
+        )
+        for index, gradient in enumerate(projected):
+            routed[index].add_(gradient)
+        diagnostics[name] = details
+    return routed, diagnostics
+
+
+def _parameter_gradients_or_zeros(objective, parameters):
+    """Return parameter gradients, using zeros for a disabled objective."""
+    if objective is None or not objective.requires_grad:
+        return [None for _ in parameters]
+    return torch.autograd.grad(
+        objective,
+        parameters,
+        retain_graph=True,
+        allow_unused=True,
+    )
+
+
 def compute_encoder_gradient_diagnostics(losses, encoder_parameters):
     """Return raw-loss encoder gradient norms and selected cosine similarities.
 
@@ -236,8 +350,21 @@ def cross_view_min_uncertainty(
     return torch.minimum(first.clamp(0.0, 1.0), second.clamp(0.0, 1.0))
 
 
-def build_loader(dataset, batch_size: int, shuffle: bool, num_workers: int = 4):
-    return DataLoader(dataset, batch_size=batch_size, shuffle=shuffle, num_workers=num_workers, pin_memory=True)
+def build_loader(
+    dataset,
+    batch_size: int,
+    shuffle: bool,
+    num_workers: int = 4,
+    generator: torch.Generator | None = None,
+):
+    return DataLoader(
+        dataset,
+        batch_size=batch_size,
+        shuffle=shuffle,
+        num_workers=num_workers,
+        pin_memory=True,
+        generator=generator,
+    )
 
 
 def weighted_discovery_view_loss(
@@ -1188,6 +1315,7 @@ def compute_uncertainty_pu_unlabeled_weights(
     temperature: float = 0.5,
     power: float = 1.0,
     support_bank: dict | None = None,
+    neighbor_k: int = 10,
 ) -> torch.Tensor | None:
     """Estimate soft likely-unknown weights for mixed-pool PU training.
 
@@ -1209,6 +1337,7 @@ def compute_uncertainty_pu_unlabeled_weights(
     if mode in {
         "prototype_distance",
         "distance_consensus",
+        "distance_neighbor_consensus",
         "support_consensus",
         "support_blended",
     }:
@@ -1257,7 +1386,7 @@ def compute_uncertainty_pu_unlabeled_weights(
         risk = max_softmax_risk
     elif mode == "entropy":
         risk = entropy
-    elif mode == "distance_consensus":
+    elif mode in {"distance_consensus", "distance_neighbor_consensus"}:
         components = [
             _rank_normalize(prototype_risk),
             _rank_normalize(entropy),
@@ -1265,7 +1394,27 @@ def compute_uncertainty_pu_unlabeled_weights(
         ]
         if uncertainty is not None:
             components.append(_rank_normalize(uncertainty.detach()))
-        risk = torch.stack(components, dim=0).mean(dim=0)
+        base_risk = torch.stack(components, dim=0).mean(dim=0)
+        if mode == "distance_neighbor_consensus":
+            if features is None or features.ndim != 2:
+                raise ValueError(
+                    "distance_neighbor_consensus requires 2-D feature vectors"
+                )
+            if neighbor_k <= 0:
+                raise ValueError("neighbor_k must be positive")
+            if features.size(0) <= 1:
+                risk = base_risk
+            else:
+                normalized_features = F.normalize(features.detach().float(), dim=-1)
+                similarity = normalized_features @ normalized_features.T
+                similarity.fill_diagonal_(float("-inf"))
+                k = min(int(neighbor_k), features.size(0) - 1)
+                neighbor_indices = similarity.topk(k, dim=1, largest=True).indices
+                neighbor_risk = base_risk[neighbor_indices].mean(dim=1)
+                # Local structure stabilizes the point-wise risk; it is not a label.
+                risk = 0.75 * base_risk + 0.25 * neighbor_risk
+        else:
+            risk = base_risk
     elif mode == "support_consensus":
         components = [
             _rank_normalize(support_risk),
@@ -1413,6 +1562,7 @@ def train_one_epoch_teacher(
     alpha_rejection_known_ce: float = 0.0,
     alpha_rejection_supcon: float = 0.0,
     alpha_rejection_center: float = 0.0,
+    alpha_structure_supcon: float = 0.0,
     alpha_proto: float = 0.0,
     alpha_center: float = 0.0,
     alpha_radius: float = 0.0,
@@ -1443,15 +1593,59 @@ def train_one_epoch_teacher(
     alpha_reciprocal: float = 0.0,
     reciprocal_margin: float = 0.2,
     freeze_bn_stats: bool = False,
+    mixup_alpha: float = 0.0,
+    mixup_numpy_rng=None,
+    mixup_torch_generator=None,
+    ema_model=None,
+    ema_decay: float = 0.99,
+    audit_ce_encoder_gradient_first_batch: bool = False,
 ):
+    mixup_alpha = float(mixup_alpha)
+    if not math.isfinite(mixup_alpha) or mixup_alpha < 0.0:
+        raise ValueError("mixup_alpha must be finite and non-negative")
+    if mixup_alpha > 0.0:
+        incompatible_weights = {
+            "alpha_rejection_known_ce": alpha_rejection_known_ce,
+            "alpha_rejection_supcon": alpha_rejection_supcon,
+            "alpha_rejection_center": alpha_rejection_center,
+            "alpha_structure_supcon": alpha_structure_supcon,
+            "alpha_proto": alpha_proto,
+            "alpha_center": alpha_center,
+            "alpha_radius": alpha_radius,
+            "alpha_center_margin": alpha_center_margin,
+            "alpha_proto_repulsion": alpha_proto_repulsion,
+            "alpha_proxy": alpha_proxy,
+            "alpha_pseudo": alpha_pseudo,
+            "alpha_energy": alpha_energy,
+            "alpha_angular": alpha_angular,
+            "alpha_proxy_anchor": alpha_proxy_anchor,
+            "alpha_hard_proxy_margin": alpha_hard_proxy_margin,
+            "alpha_reciprocal": alpha_reciprocal,
+        }
+        active = [name for name, weight in incompatible_weights.items() if weight != 0.0]
+        if active:
+            raise ValueError(
+                "teacher MixUp currently supports only classification and "
+                f"confidence uncertainty losses; disable hard-label auxiliaries: {active}"
+            )
+        if uncertainty_target_mode != "confidence":
+            raise ValueError(
+                "teacher MixUp currently requires --uncertainty-target-mode confidence"
+            )
+        if mixup_numpy_rng is None:
+            mixup_numpy_rng = np.random.default_rng(0)
+        if mixup_torch_generator is None:
+            mixup_torch_generator = torch.Generator(device="cpu").manual_seed(0)
     model.train()
     if freeze_bn_stats:
         freeze_batchnorm_stats(model)
     ce_meter = AverageMeter()
     unc_meter = AverageMeter()
+    mixup_coefficient_meter = AverageMeter()
     rejection_ce_meter = AverageMeter()
     rejection_supcon_meter = AverageMeter()
     rejection_center_meter = AverageMeter()
+    structure_supcon_meter = AverageMeter()
     proto_meter = AverageMeter()
     center_meter = AverageMeter()
     radius_meter = AverageMeter()
@@ -1465,12 +1659,28 @@ def train_one_epoch_teacher(
     proxy_anchor_meter = AverageMeter()
     hard_proxy_margin_meter = AverageMeter()
     reciprocal_meter = AverageMeter()
+    ce_encoder_gradient_norm_first_batch = None
     for batch in tqdm(loader, desc="teacher-train", leave=False):
         images, labels, raw_labels, is_known, _ = batch
         images = images.to(device)
         labels = labels.to(device)
-        out = model(images)
-        loss_ce = classification_loss(out["logits"], labels)
+        if mixup_alpha > 0.0:
+            permutation = torch.randperm(
+                labels.size(0), generator=mixup_torch_generator
+            ).to(device=labels.device)
+            partner_labels = labels[permutation]
+            coefficient = float(mixup_numpy_rng.beta(mixup_alpha, mixup_alpha))
+            mixup_coefficient_meter.update(coefficient, labels.size(0))
+            mixed_images = coefficient * images + (1.0 - coefficient) * images[permutation]
+            out = model(mixed_images)
+            loss_ce = mixup_classification_loss(
+                out["logits"], labels, partner_labels, coefficient
+            )
+        else:
+            partner_labels = None
+            coefficient = 1.0
+            out = model(images)
+            loss_ce = classification_loss(out["logits"], labels)
         loss_rejection_ce = out["logits"].new_tensor(0.0)
         if alpha_rejection_known_ce > 0.0 and out.get("rejection_logits") is not None:
             loss_rejection_ce = classification_loss(out["rejection_logits"], labels)
@@ -1484,9 +1694,29 @@ def train_one_epoch_teacher(
             loss_rejection_center = supervised_center_loss(
                 out["rejection_features"], labels
             )
-        loss_unc = uncertainty_alignment_loss(
-            out["uncertainty"], out["logits"], labels, target_mode=uncertainty_target_mode
-        )
+        loss_structure_supcon = out["logits"].new_tensor(0.0)
+        if alpha_structure_supcon > 0.0:
+            teacher_structure = out.get("structure_features")
+            if teacher_structure is None:
+                raise ValueError(
+                    "alpha_structure_supcon requires structure_feature_dim > 0"
+                )
+            loss_structure_supcon = supervised_contrastive_loss(
+                teacher_structure, labels
+            )
+        if mixup_alpha > 0.0:
+            loss_unc = mixup_confidence_uncertainty_loss(
+                out["uncertainty"],
+                out["logits"],
+                labels,
+                partner_labels,
+                coefficient,
+            )
+        else:
+            loss_unc = uncertainty_alignment_loss(
+                out["uncertainty"], out["logits"], labels,
+                target_mode=uncertainty_target_mode
+            )
         loss_proto = prototype_alignment_loss(out["features"], labels, model.classifier.weight)
         loss_center = supervised_center_loss(out["features"], labels)
         loss_radius = supervised_radius_loss(out["features"], labels, radius=radius)
@@ -1543,6 +1773,7 @@ def train_one_epoch_teacher(
             + alpha_rejection_known_ce * loss_rejection_ce
             + alpha_rejection_supcon * loss_rejection_supcon
             + alpha_rejection_center * loss_rejection_center
+            + alpha_structure_supcon * loss_structure_supcon
             + alpha_proto * loss_proto
             + alpha_center * loss_center
             + alpha_radius * loss_radius
@@ -1556,14 +1787,22 @@ def train_one_epoch_teacher(
             + alpha_hard_proxy_margin * loss_hard_proxy_margin
             + alpha_reciprocal * loss_reciprocal
         )
+        if audit_ce_encoder_gradient_first_batch and ce_encoder_gradient_norm_first_batch is None:
+            gradient = compute_parameter_gradient_diagnostics(
+                {"ce": loss_ce}, model.encoder.parameters()
+            )
+            ce_encoder_gradient_norm_first_batch = gradient["grad_norm_ce"]
         optimizer.zero_grad()
         loss.backward()
         optimizer.step()
+        if ema_model is not None:
+            update_ema_model(ema_model, model, decay=ema_decay)
         ce_meter.update(loss_ce.item(), images.size(0))
         unc_meter.update(loss_unc.item(), images.size(0))
         rejection_ce_meter.update(loss_rejection_ce.item(), images.size(0))
         rejection_supcon_meter.update(loss_rejection_supcon.item(), images.size(0))
         rejection_center_meter.update(loss_rejection_center.item(), images.size(0))
+        structure_supcon_meter.update(loss_structure_supcon.item(), images.size(0))
         proto_meter.update(loss_proto.item(), images.size(0))
         center_meter.update(loss_center.item(), images.size(0))
         radius_meter.update(loss_radius.item(), images.size(0))
@@ -1579,9 +1818,12 @@ def train_one_epoch_teacher(
     stats = {
         "ce": ce_meter.avg,
         "unc": unc_meter.avg,
+        "mixup_alpha": mixup_alpha,
+        "mixup_coefficient_mean": mixup_coefficient_meter.avg,
         "rejection_ce": rejection_ce_meter.avg,
         "rejection_supcon": rejection_supcon_meter.avg,
         "rejection_center": rejection_center_meter.avg,
+        "structure_supcon": structure_supcon_meter.avg,
         "proto": proto_meter.avg,
         "center": center_meter.avg,
         "radius": radius_meter.avg,
@@ -1596,6 +1838,10 @@ def train_one_epoch_teacher(
         "hard_proxy_margin": hard_proxy_margin_meter.avg,
         "reciprocal": reciprocal_meter.avg,
     }
+    if audit_ce_encoder_gradient_first_batch:
+        stats["ce_encoder_gradient_norm_first_batch"] = float(
+            ce_encoder_gradient_norm_first_batch or 0.0
+        )
     return stats
 
 
@@ -1638,6 +1884,20 @@ def teacher_kd_uncertainty(
     return outputs, logits, uncertainty
 
 
+def unpack_discovery_training_batch(batch, allow_label_diagnostics: bool = False):
+    """Return paired views and, only when requested, hidden diagnostic labels."""
+    if len(batch) == 2:
+        return batch[0], batch[1], None, None
+    if len(batch) != 5:
+        raise ValueError(
+            "discovery training batches must contain either two views "
+            "or two views plus three metadata fields"
+        )
+    if not allow_label_diagnostics:
+        return batch[0], batch[1], None, None
+    return batch[0], batch[1], batch[3], batch[4]
+
+
 def train_one_epoch_student(
     student,
     teacher,
@@ -1646,6 +1906,10 @@ def train_one_epoch_student(
     device,
     alpha_unc: float = 0.1,
     alpha_rejection_known_ce: float = 0.0,
+    alpha_rejection_episode_pseudonovel: float = 0.0,
+    rejection_episode_holdout_fraction: float = 0.25,
+    rejection_episode_uncertainty_weight: float = 1.0,
+    rejection_episode_seed: int | None = None,
     alpha_rejection_supcon: float = 0.0,
     alpha_rejection_superclass_supcon: float = 0.0,
     rejection_coarse_by_known_label=None,
@@ -1655,6 +1919,9 @@ def train_one_epoch_student(
     rejection_variance_floor: float = 0.05,
     alpha_rejection_kd: float = 0.0,
     alpha_rejection_feat_kd: float = 0.0,
+    alpha_rejection_relational_kd: float = 0.0,
+    alpha_rejection_confidence_relational_kd: float = 0.0,
+    rejection_relational_kd_drop_quantile: float = 0.25,
     rejection_feature_kd_weighting: str = "inherit",
     alpha_discovery_rejection_pu_feature_margin: float = 0.0,
     discovery_rejection_pu_risk: str = "hard_nnpu",
@@ -1662,8 +1929,17 @@ def train_one_epoch_student(
     alpha_discovery_rejection_boundary: float = 0.0,
     alpha_kd: float = 1.0,
     alpha_feat_kd: float = 0.0,
+    alpha_centered_feat_kd: float = 0.0,
+    alpha_class_center_feat_kd: float = 0.0,
+    alpha_class_holdout_proxy: float = 0.0,
+    class_holdout_proxy_fraction: float = 0.25,
+    class_holdout_proxy_margin: float = 0.2,
+    alpha_relational_kd: float = 0.0,
+    alpha_classification_view_consistency: float = 0.0,
+    paired_classification_views: bool = False,
     alpha_supcon: float = 0.1,
     alpha_raw_supcon: float = 0.0,
+    alpha_structure_supcon: float = 0.0,
     alpha_proto: float = 0.0,
     alpha_center: float = 0.0,
     alpha_radius: float = 0.0,
@@ -1695,7 +1971,13 @@ def train_one_epoch_student(
     uncertainty_weight_mode: str = "raw",
     uncertainty_weight_min: float | None = None,
     uncertainty_weight_max: float | None = None,
+    kd_quality_floor: float = 0.25,
+    kd_quality_power: float = 1.0,
+    kd_quality_weight_mode: str = "mean_normalized",
     audit_loss_gradients: bool = False,
+    audit_ce_encoder_gradient_first_batch: bool = False,
+    allow_discovery_label_diagnostics: bool = False,
+    rejection_gradient_conflict_mode: str = "off",
     discovery_loader=None,
     alpha_discovery: float = 0.0,
     alpha_discovery_unknown: float = 0.0,
@@ -1708,6 +1990,9 @@ def train_one_epoch_student(
     alpha_discovery_feature_consistency: float = 0.0,
     alpha_discovery_rejection_consistency: float = 0.0,
     alpha_discovery_rejection_score_consistency: float = 0.0,
+    alpha_discovery_rejection_rank_consistency: float = 0.0,
+    discovery_rejection_rank_gap: float = 0.05,
+    discovery_rejection_rank_max_pairs: int = 2048,
     alpha_discovery_projection_consistency: float = 0.0,
     alpha_discovery_feature_margin: float = 0.0,
     discovery_feature_margin: float = 0.2,
@@ -1870,6 +2155,28 @@ def train_one_epoch_student(
     alpha_outlier_rejection_uniform: float = 0.0,
     freeze_bn_stats: bool = False,
 ):
+    if float(alpha_classification_view_consistency) < 0.0:
+        raise ValueError("alpha_classification_view_consistency must be non-negative")
+    if alpha_classification_view_consistency > 0.0 and not paired_classification_views:
+        raise ValueError(
+            "classification view consistency requires paired_classification_views"
+        )
+    if rejection_gradient_conflict_mode not in {
+        "off",
+        "project_auxiliary",
+        "project_auxiliary_componentwise",
+    }:
+        raise ValueError(
+            "rejection_gradient_conflict_mode must be off, project_auxiliary, "
+            "or project_auxiliary_componentwise"
+        )
+    if (
+        rejection_gradient_conflict_mode != "off"
+        and not getattr(student, "independent_rejection_encoder_enabled", False)
+    ):
+        raise ValueError(
+            "rejection gradient conflict projection requires an independent rejection encoder"
+        )
     if kd_uncertainty_source not in {"head", "mc_epistemic", "mc_predictive_entropy"}:
         raise ValueError(
             "kd_uncertainty_source must be 'head', 'mc_epistemic', "
@@ -1883,12 +2190,31 @@ def train_one_epoch_student(
     teacher.eval()
     ce_meter = AverageMeter()
     kd_meter = AverageMeter()
+    kd_target_meter = AverageMeter()
+    kd_non_target_meter = AverageMeter()
+    kd_non_target_weighted_meter = AverageMeter()
+    student_classifier_update_meter = AverageMeter()
     kd_weight_mean_meter = AverageMeter()
     kd_weight_std_meter = AverageMeter()
     kd_weight_ess_meter = AverageMeter()
+    kd_selective_active_fraction_meter = AverageMeter()
+    kd_target_repair_mean_meter = AverageMeter()
+    kd_error_repair_active_fraction_meter = AverageMeter()
+    kd_error_repair_mean_meter = AverageMeter()
+    kd_confidence_target_repair_mean_meter = AverageMeter()
     feat_kd_meter = AverageMeter()
+    centered_feat_kd_meter = AverageMeter()
+    centered_feat_kd_active_fraction_meter = AverageMeter()
+    class_center_feat_kd_meter = AverageMeter()
+    class_center_feat_kd_active_fraction_meter = AverageMeter()
+    class_holdout_proxy_meter = AverageMeter()
+    class_holdout_proxy_active_fraction_meter = AverageMeter()
+    classification_view_consistency_meter = AverageMeter()
+    relational_kd_meter = AverageMeter()
     unc_meter = AverageMeter()
     rejection_ce_meter = AverageMeter()
+    rejection_episode_pseudonovel_meter = AverageMeter()
+    rejection_episode_pseudonovel_fraction_meter = AverageMeter()
     rejection_supcon_meter = AverageMeter()
     rejection_superclass_supcon_meter = AverageMeter()
     rejection_center_meter = AverageMeter()
@@ -1896,8 +2222,12 @@ def train_one_epoch_student(
     rejection_variance_floor_meter = AverageMeter()
     rejection_kd_meter = AverageMeter()
     rejection_feat_kd_meter = AverageMeter()
+    rejection_relational_kd_meter = AverageMeter()
+    rejection_confidence_relational_kd_meter = AverageMeter()
+    rejection_confidence_relational_kd_gate_meter = AverageMeter()
     sc_meter = AverageMeter()
     raw_sc_meter = AverageMeter()
+    structure_supcon_meter = AverageMeter()
     proto_meter = AverageMeter()
     center_meter = AverageMeter()
     radius_meter = AverageMeter()
@@ -1919,6 +2249,7 @@ def train_one_epoch_student(
     discovery_feature_consistency_meter = AverageMeter()
     discovery_rejection_consistency_meter = AverageMeter()
     discovery_rejection_score_consistency_meter = AverageMeter()
+    discovery_rejection_rank_consistency_meter = AverageMeter()
     discovery_projection_consistency_meter = AverageMeter()
     discovery_uncertainty_feature_margin_meter = AverageMeter()
     discovery_uncertainty_feature_margin_weight_meter = AverageMeter()
@@ -1992,12 +2323,26 @@ def train_one_epoch_student(
     outlier_rejection_uniform_meter = AverageMeter()
     gradient_audit_sums = {}
     gradient_audit_batches = 0
+    rejection_gradient_conflict_batches = 0
+    rejection_gradient_conflict_total_batches = 0
+    rejection_gradient_conflict_projection_sum = 0.0
+    rejection_gradient_componentwise_conflict_counts = {}
+    rejection_gradient_componentwise_seen_batches = {}
+    rejection_gradient_componentwise_total_batches = 0
+    rejection_gradient_componentwise_projection_sums = {}
+    rejection_gradient_componentwise_active_terms_sum = 0
     encoder_parameters = list(student.encoder.parameters()) if audit_loss_gradients else []
+    ce_encoder_gradient_norm_first_batch = None
     classifier_parameters = (
         list(student.classifier.parameters()) if audit_loss_gradients else []
     )
-    rejection_parameters = []
+    structure_parameters = []
     if audit_loss_gradients:
+        structure_module = getattr(student, "structure_projector", None)
+        if structure_module is not None:
+            structure_parameters.extend(structure_module.parameters())
+    rejection_parameters = []
+    if audit_loss_gradients or rejection_gradient_conflict_mode != "off":
         for module_name in (
             "rejection_encoder",
             "rejection_projector",
@@ -2010,11 +2355,24 @@ def train_one_epoch_student(
     discovery_iter = iter(discovery_loader) if discovery_loader is not None else None
     if joint_memory_bank is None:
         joint_memory_bank = {}
+    episode_generator = None
+    if alpha_rejection_episode_pseudonovel > 0.0 and rejection_episode_seed is not None:
+        episode_generator = torch.Generator(device="cpu")
+        episode_generator.manual_seed(int(rejection_episode_seed))
     joint_memory_features = joint_memory_bank.get("features")
     joint_memory_logits = joint_memory_bank.get("logits")
     outlier_iter = iter(outlier_loader) if outlier_loader is not None else None
     for batch in tqdm(loader, desc="student-train", leave=False):
-        images, labels, raw_labels, is_known, _ = batch
+        if paired_classification_views:
+            if len(batch) != 5:
+                raise ValueError(
+                    "paired classification view loader must return two images and "
+                    "three metadata fields"
+                )
+            images, second_images, labels, raw_labels, is_known = batch
+            second_images = second_images.to(device)
+        else:
+            images, labels, raw_labels, is_known, _ = batch
         images = images.to(device)
         labels = labels.to(device)
         with torch.no_grad():
@@ -2024,31 +2382,110 @@ def train_one_epoch_student(
                 source=kd_uncertainty_source,
                 mc_samples=kd_mc_samples,
             )
-        diagnostic_kd_weights = uncertainty_weights(
-            teacher_kd_uncertainty_value,
-            mode=uncertainty_weight_mode,
-            uncertainty_weight_min=uncertainty_weight_min,
-            uncertainty_weight_max=uncertainty_weight_max,
-        )
+        if kd_mode == "quality_aware":
+            diagnostic_kd_weights = teacher_quality_weights(
+                teacher_kd_logits,
+                labels,
+                floor=kd_quality_floor,
+                power=kd_quality_power,
+                mode=kd_quality_weight_mode,
+            )
+        elif kd_mode == "selective":
+            diagnostic_kd_weights = teacher_kd_logits.detach().argmax(dim=1).eq(labels).float()
+        elif kd_mode == "srd":
+            diagnostic_kd_weights = torch.ones_like(labels, dtype=torch.float32)
+        elif kd_mode == "uncertainty_target_repair":
+            # Target repair changes the detached teacher distribution; it does
+            # not reweight the per-sample KD mass.
+            diagnostic_kd_weights = torch.ones_like(labels, dtype=torch.float32)
+        elif kd_mode == "confidence_target_repair":
+            # Confidence target repair changes the detached target, not KD mass.
+            diagnostic_kd_weights = torch.ones_like(labels, dtype=torch.float32)
+        elif kd_mode in {"teacher_error_repair", "uncertainty_error_repair"}:
+            # Error-only target repair changes detached targets, not KD mass.
+            diagnostic_kd_weights = torch.ones_like(labels, dtype=torch.float32)
+        else:
+            diagnostic_kd_weights = uncertainty_weights(
+                teacher_kd_uncertainty_value,
+                mode=uncertainty_weight_mode,
+                uncertainty_weight_min=uncertainty_weight_min,
+                uncertainty_weight_max=uncertainty_weight_max,
+            )
         kd_weight_ess_fraction = (
             diagnostic_kd_weights.sum().square()
             / (diagnostic_kd_weights.square().sum().clamp_min(1e-12)
                * max(int(diagnostic_kd_weights.numel()), 1))
         )
         s_out = student(images)
+        if paired_classification_views:
+            second_out = student(second_images)
+        else:
+            second_out = None
         loss_ce = classification_loss(s_out["logits"], labels)
-        if uncertainty_target_mode == "teacher":
-            loss_unc = teacher_uncertainty_distillation_loss(
-                s_out["uncertainty"], teacher_kd_uncertainty_value
+        if alpha_classification_view_consistency > 0.0:
+            if second_out is None:
+                raise ValueError(
+                    "classification view consistency requires paired_classification_views"
+                )
+            loss_classification_view_consistency = classification_view_consistency_loss(
+                s_out["features"], second_out["features"]
             )
         else:
+            loss_classification_view_consistency = s_out["logits"].sum() * 0.0
+        episode_pseudo_novel_mask = torch.zeros_like(labels, dtype=torch.bool)
+        if alpha_rejection_episode_pseudonovel > 0.0:
+            if s_out.get("rejection_logits") is None:
+                raise ValueError(
+                    "alpha_rejection_episode_pseudonovel requires a rejection branch"
+                )
+            episode_pseudo_novel_mask, _ = (
+                sample_episode_pseudo_novel_mask(
+                    labels,
+                    holdout_fraction=rejection_episode_holdout_fraction,
+                    generator=episode_generator,
+                )
+            )
+        episode_support_mask = ~episode_pseudo_novel_mask
+        if uncertainty_target_mode == "teacher":
+            uncertainty_logits = s_out["uncertainty"]
+            uncertainty_target = teacher_kd_uncertainty_value
+            if alpha_rejection_episode_pseudonovel > 0.0:
+                uncertainty_logits = uncertainty_logits[episode_support_mask]
+                uncertainty_target = uncertainty_target[episode_support_mask]
+            loss_unc = teacher_uncertainty_distillation_loss(
+                uncertainty_logits, uncertainty_target
+            )
+        else:
+            uncertainty_logits = s_out["uncertainty"]
+            uncertainty_class_logits = s_out["logits"]
+            uncertainty_labels = labels
+            if alpha_rejection_episode_pseudonovel > 0.0:
+                uncertainty_logits = uncertainty_logits[episode_support_mask]
+                uncertainty_class_logits = uncertainty_class_logits[episode_support_mask]
+                uncertainty_labels = labels[episode_support_mask]
             loss_unc = uncertainty_alignment_loss(
-                s_out["uncertainty"], s_out["logits"], labels,
+                uncertainty_logits, uncertainty_class_logits, uncertainty_labels,
                 target_mode=uncertainty_target_mode,
             )
         loss_rejection_ce = s_out["logits"].new_tensor(0.0)
         if alpha_rejection_known_ce > 0.0 and s_out.get("rejection_logits") is not None:
-            loss_rejection_ce = classification_loss(s_out["rejection_logits"], labels)
+            rejection_ce_logits = s_out["rejection_logits"]
+            rejection_ce_labels = labels
+            if alpha_rejection_episode_pseudonovel > 0.0:
+                rejection_ce_logits = rejection_ce_logits[episode_support_mask]
+                rejection_ce_labels = labels[episode_support_mask]
+            if rejection_ce_labels.numel() > 0:
+                loss_rejection_ce = classification_loss(
+                    rejection_ce_logits, rejection_ce_labels
+                )
+        loss_rejection_episode_pseudonovel = s_out["logits"].new_tensor(0.0)
+        if alpha_rejection_episode_pseudonovel > 0.0:
+            loss_rejection_episode_pseudonovel = episode_pseudo_novel_rejection_loss(
+                s_out["rejection_logits"],
+                s_out["uncertainty"],
+                episode_pseudo_novel_mask,
+                uncertainty_weight=rejection_episode_uncertainty_weight,
+            )
         loss_rejection_supcon = s_out["logits"].new_tensor(0.0)
         if alpha_rejection_supcon > 0.0 and s_out.get("rejection_logits") is not None:
             loss_rejection_supcon = supervised_contrastive_loss(
@@ -2095,6 +2532,30 @@ def train_one_epoch_student(
                 )
         loss_rejection_kd = s_out["logits"].new_tensor(0.0)
         loss_rejection_feat_kd = s_out["logits"].new_tensor(0.0)
+        loss_rejection_relational_kd = s_out["logits"].new_tensor(0.0)
+        loss_rejection_confidence_relational_kd = s_out["logits"].new_tensor(0.0)
+        rejection_confidence_relational_kd_gate = s_out["logits"].new_tensor(0.0)
+        if alpha_rejection_relational_kd > 0.0:
+            if s_out.get("rejection_features") is None:
+                raise ValueError(
+                    "alpha_rejection_relational_kd requires a rejection branch"
+                )
+            loss_rejection_relational_kd = relational_distance_distillation_loss(
+                s_out["rejection_features"], t_out["features"]
+            )
+        if alpha_rejection_confidence_relational_kd > 0.0:
+            if s_out.get("rejection_features") is None:
+                raise ValueError(
+                    "alpha_rejection_confidence_relational_kd requires a rejection branch"
+                )
+            loss_rejection_confidence_relational_kd, rejection_confidence_relational_kd_gate = (
+                confidence_gated_relational_distance_distillation_loss(
+                    s_out["rejection_features"],
+                    t_out["features"],
+                    teacher_kd_logits,
+                    drop_quantile=rejection_relational_kd_drop_quantile,
+                )
+            )
         if s_out.get("rejection_logits") is not None and t_out.get("rejection_logits") is not None:
             if alpha_rejection_kd > 0.0:
                 loss_rejection_kd = distillation_loss(
@@ -2139,16 +2600,100 @@ def train_one_epoch_student(
                     "rejection_feature_kd_weighting must be inherit, "
                     "uniform, or teacher_uncertainty"
                 )
-        loss_kd = distillation_loss(
-            s_out["logits"],
-            teacher_kd_logits,
-            teacher_uncertainty=teacher_kd_uncertainty_value,
-            temperature=temperature,
-            uncertainty_weighted=(kd_mode == "uncertainty"),
-            uncertainty_weight_mode=uncertainty_weight_mode,
-            uncertainty_weight_min=uncertainty_weight_min,
-            uncertainty_weight_max=uncertainty_weight_max,
-        )
+        loss_kd_target = s_out["logits"].new_tensor(0.0)
+        loss_kd_non_target = s_out["logits"].new_tensor(0.0)
+        loss_kd_non_target_weighted = s_out["logits"].new_tensor(0.0)
+        kd_target_repair_mean = s_out["logits"].new_tensor(0.0)
+        kd_error_repair_active_fraction = s_out["logits"].new_tensor(0.0)
+        kd_error_repair_mean = s_out["logits"].new_tensor(0.0)
+        kd_confidence_target_repair_mean = s_out["logits"].new_tensor(0.0)
+        if kd_mode in {"decoupled", "uncertainty_decoupled"}:
+            (
+                loss_kd_target,
+                loss_kd_non_target,
+                loss_kd_non_target_weighted,
+            ) = uncertainty_decoupled_distillation_loss(
+                s_out["logits"],
+                teacher_kd_logits,
+                labels,
+                (
+                    teacher_kd_uncertainty_value
+                    if kd_mode == "uncertainty_decoupled"
+                    else None
+                ),
+                temperature=temperature,
+                uncertainty_weight_mode=uncertainty_weight_mode,
+                return_components=True,
+            )
+            loss_kd = loss_kd_target + loss_kd_non_target_weighted
+        elif kd_mode == "quality_aware":
+            loss_kd = quality_aware_distillation_loss(
+                s_out["logits"],
+                teacher_kd_logits,
+                labels,
+                temperature=temperature,
+                quality_floor=kd_quality_floor,
+                quality_power=kd_quality_power,
+                quality_weight_mode=kd_quality_weight_mode,
+            )
+        elif kd_mode == "uncertainty_target_repair":
+            loss_kd, kd_target_repair_mean = uncertainty_target_repair_distillation_loss(
+                s_out["logits"],
+                teacher_kd_logits,
+                labels,
+                teacher_kd_uncertainty_value,
+                temperature=temperature,
+            )
+        elif kd_mode == "confidence_target_repair":
+            loss_kd, kd_confidence_target_repair_mean = confidence_target_repair_distillation_loss(
+                s_out["logits"],
+                teacher_kd_logits,
+                labels,
+                temperature=temperature,
+            )
+        elif kd_mode in {"teacher_error_repair", "uncertainty_error_repair"}:
+            repair_uncertainty = (
+                torch.ones_like(teacher_kd_uncertainty_value)
+                if kd_mode == "teacher_error_repair"
+                else teacher_kd_uncertainty_value
+            )
+            (
+                loss_kd,
+                kd_error_repair_active_fraction,
+                kd_error_repair_mean,
+            ) = uncertainty_error_repair_distillation_loss(
+                s_out["logits"],
+                teacher_kd_logits,
+                labels,
+                repair_uncertainty,
+                temperature=temperature,
+            )
+        elif kd_mode == "selective":
+            loss_kd, selective_active_fraction = selective_distillation_loss(
+                s_out["logits"], teacher_kd_logits, labels, temperature=temperature
+            )
+        elif kd_mode == "srd":
+            loss_kd = semantic_representation_distillation(
+                s_out["features"],
+                teacher_kd_logits,
+                teacher.classifier.weight,
+                teacher.classifier.bias,
+                temperature=temperature,
+            )
+        else:
+            loss_kd = distillation_loss(
+                s_out["logits"],
+                teacher_kd_logits,
+                teacher_uncertainty=teacher_kd_uncertainty_value,
+                temperature=temperature,
+                uncertainty_weighted=(kd_mode == "uncertainty"),
+                uncertainty_weight_mode=uncertainty_weight_mode,
+                uncertainty_weight_min=uncertainty_weight_min,
+                uncertainty_weight_max=uncertainty_weight_max,
+            )
+            selective_active_fraction = s_out["logits"].new_tensor(0.0)
+        if kd_mode != "selective":
+            selective_active_fraction = s_out["logits"].new_tensor(0.0)
         feature_teacher_uncertainty = (
             teacher_kd_uncertainty_value if kd_mode == "uncertainty" else None
         )
@@ -2160,8 +2705,66 @@ def train_one_epoch_student(
             uncertainty_weight_min=uncertainty_weight_min,
             uncertainty_weight_max=uncertainty_weight_max,
         )
+        if alpha_centered_feat_kd > 0.0:
+            loss_centered_feat_kd = centered_feature_distillation_loss(
+                s_out["features"], t_out["features"], labels
+            )
+            centered_labels = labels >= 0
+            centered_active_count = 0
+            if centered_labels.any():
+                for class_label in torch.unique(labels[centered_labels], sorted=True):
+                    class_count = int(
+                        (centered_labels & labels.eq(class_label)).sum().item()
+                    )
+                    if class_count >= 2:
+                        centered_active_count += class_count
+            centered_feat_kd_active_fraction = centered_active_count / max(
+                int(labels.numel()), 1
+            )
+        else:
+            loss_centered_feat_kd = s_out["logits"].new_tensor(0.0)
+            centered_feat_kd_active_fraction = 0.0
+        if alpha_class_center_feat_kd > 0.0:
+            loss_class_center_feat_kd = class_center_feature_distillation_loss(
+                s_out["features"], t_out["features"], labels
+            )
+            class_center_labels = labels >= 0
+            class_center_active_count = int(class_center_labels.sum().item())
+            class_center_feat_kd_active_fraction = class_center_active_count / max(
+                int(labels.numel()), 1
+            )
+        else:
+            loss_class_center_feat_kd = s_out["logits"].new_tensor(0.0)
+            class_center_feat_kd_active_fraction = 0.0
+        if alpha_class_holdout_proxy > 0.0:
+            loss_class_holdout_proxy, class_holdout_proxy_active_fraction = (
+                class_holdout_support_margin(
+                    s_out["features"],
+                    labels,
+                    holdout_fraction=class_holdout_proxy_fraction,
+                    margin=class_holdout_proxy_margin,
+                )
+            )
+        else:
+            loss_class_holdout_proxy = s_out["logits"].new_tensor(0.0)
+            class_holdout_proxy_active_fraction = 0.0
+        loss_relational_kd = s_out["logits"].new_tensor(0.0)
+        if alpha_relational_kd > 0.0:
+            loss_relational_kd = relational_distance_distillation_loss(
+                s_out["features"], t_out["features"]
+            )
         loss_supcon = supervised_contrastive_loss(s_out["proj"], labels)
         loss_raw_supcon = supervised_contrastive_loss(s_out["features"], labels)
+        loss_structure_supcon = s_out["logits"].new_tensor(0.0)
+        if alpha_structure_supcon > 0.0:
+            student_structure = s_out.get("structure_features")
+            if student_structure is None:
+                raise ValueError(
+                    "alpha_structure_supcon requires structure_feature_dim > 0"
+                )
+            loss_structure_supcon = supervised_contrastive_loss(
+                student_structure, labels
+            )
         loss_proto = prototype_alignment_loss(s_out["features"], labels, student.classifier.weight)
         loss_center = supervised_center_loss(s_out["features"], labels)
         loss_radius = supervised_radius_loss(s_out["features"], labels, radius=radius)
@@ -2309,6 +2912,7 @@ def train_one_epoch_student(
         loss_discovery_feature_consistency = s_out["logits"].new_tensor(0.0)
         loss_discovery_rejection_consistency = s_out["logits"].new_tensor(0.0)
         loss_discovery_rejection_score_consistency = s_out["logits"].new_tensor(0.0)
+        loss_discovery_rejection_rank_consistency = s_out["logits"].new_tensor(0.0)
         loss_discovery_projection_consistency = s_out["logits"].new_tensor(0.0)
         loss_discovery_uncertainty_feature_margin = s_out["logits"].new_tensor(0.0)
         loss_discovery_objectosphere = s_out["logits"].new_tensor(0.0)
@@ -2451,6 +3055,7 @@ def train_one_epoch_student(
             or alpha_discovery_feature_consistency > 0.0
             or alpha_discovery_rejection_consistency > 0.0
             or alpha_discovery_rejection_score_consistency > 0.0
+            or alpha_discovery_rejection_rank_consistency > 0.0
             or alpha_discovery_projection_consistency > 0.0
             or alpha_discovery_feature_margin > 0.0
             or alpha_discovery_rejection_feature_margin > 0.0
@@ -2478,16 +3083,15 @@ def train_one_epoch_student(
                 discovery_images = next(discovery_iter)
             discovery_is_known = None
             discovery_raw_labels = None
-            if len(discovery_images) == 2:
-                first_view, second_view = discovery_images
-            else:
-                (
-                    first_view,
-                    second_view,
-                    _discovery_labels,
-                    discovery_raw_labels,
-                    discovery_is_known,
-                ) = discovery_images
+            (
+                first_view,
+                second_view,
+                discovery_raw_labels,
+                discovery_is_known,
+            ) = unpack_discovery_training_batch(
+                discovery_images,
+                allow_label_diagnostics=allow_discovery_label_diagnostics,
+            )
             first_view = first_view.to(device)
             second_view = second_view.to(device)
             first_out = student(first_view)
@@ -3119,6 +3723,7 @@ def train_one_epoch_student(
                     or alpha_discovery_rejection_knn_boundary > 0.0
                     or alpha_discovery_rejection_boundary > 0.0
                     or alpha_discovery_rejection_consistency > 0.0
+                    or alpha_discovery_rejection_rank_consistency > 0.0
                     or alpha_discovery_objectosphere > 0.0
                 )
             ):
@@ -3389,6 +3994,16 @@ def train_one_epoch_student(
                     ]
                     loss_discovery_rejection_consistency = discovery_consistency_loss(
                         first_rejection_values, second_rejection_values
+                    )
+                if alpha_discovery_rejection_rank_consistency > 0.0:
+                    loss_discovery_rejection_rank_consistency = (
+                        discovery_pairwise_rank_consistency_loss(
+                            first_out["uncertainty"],
+                            second_out["uncertainty"],
+                            sample_mask=paired_feature_mask,
+                            min_gap=discovery_rejection_rank_gap,
+                            max_pairs=discovery_rejection_rank_max_pairs,
+                        )
                     )
                 if (
                     discovery_feature_candidate_space
@@ -4352,6 +4967,8 @@ def train_one_epoch_student(
             loss_ce
             + alpha_unc * loss_unc
             + alpha_rejection_known_ce * loss_rejection_ce
+            + alpha_rejection_episode_pseudonovel
+            * loss_rejection_episode_pseudonovel
             + alpha_rejection_supcon * loss_rejection_supcon
             + alpha_rejection_superclass_supcon * loss_rejection_superclass_supcon
             + alpha_rejection_center * loss_rejection_center
@@ -4359,10 +4976,20 @@ def train_one_epoch_student(
             + alpha_rejection_variance_floor * loss_rejection_variance_floor
             + alpha_kd * loss_kd
             + alpha_feat_kd * loss_feat_kd
+            + alpha_centered_feat_kd * loss_centered_feat_kd
+            + alpha_class_center_feat_kd * loss_class_center_feat_kd
+            + alpha_class_holdout_proxy * loss_class_holdout_proxy
+            + alpha_relational_kd * loss_relational_kd
+            + alpha_classification_view_consistency
+            * loss_classification_view_consistency
             + alpha_rejection_kd * loss_rejection_kd
             + alpha_rejection_feat_kd * loss_rejection_feat_kd
+            + alpha_rejection_relational_kd * loss_rejection_relational_kd
+            + alpha_rejection_confidence_relational_kd
+            * loss_rejection_confidence_relational_kd
             + alpha_supcon * loss_supcon
             + alpha_raw_supcon * loss_raw_supcon
+            + alpha_structure_supcon * loss_structure_supcon
             + alpha_proto * loss_proto
             + alpha_center * loss_center
             + alpha_radius * loss_radius
@@ -4381,6 +5008,8 @@ def train_one_epoch_student(
             + alpha_discovery_feature_consistency * loss_discovery_feature_consistency
             + alpha_discovery_rejection_consistency
             * loss_discovery_rejection_consistency
+            + alpha_discovery_rejection_rank_consistency
+            * loss_discovery_rejection_rank_consistency
             + alpha_discovery_projection_consistency * loss_discovery_projection_consistency
             + alpha_discovery_feature_margin * loss_discovery_feature_margin
             + alpha_discovery_rejection_feature_margin
@@ -4421,11 +5050,109 @@ def train_one_epoch_student(
             * loss_outlier_rejection_feature_margin
             + alpha_outlier_rejection_uniform * loss_outlier_rejection_uniform
         )
+        rejection_known_objective = (
+            alpha_unc * loss_unc
+            + alpha_rejection_known_ce * loss_rejection_ce
+            + alpha_rejection_supcon * loss_rejection_supcon
+            + alpha_rejection_superclass_supcon * loss_rejection_superclass_supcon
+            + alpha_rejection_center * loss_rejection_center
+            + alpha_rejection_decorrelation * loss_rejection_decorrelation
+            + alpha_rejection_variance_floor * loss_rejection_variance_floor
+        )
+        rejection_auxiliary_objectives = {
+            "episode_pseudonovel": (
+                alpha_rejection_episode_pseudonovel * loss_rejection_episode_pseudonovel
+            ),
+            "kd": alpha_rejection_kd * loss_rejection_kd,
+            "feat_kd": alpha_rejection_feat_kd * loss_rejection_feat_kd,
+            "relational_kd": alpha_rejection_relational_kd * loss_rejection_relational_kd,
+            "confidence_relational_kd": (
+                alpha_rejection_confidence_relational_kd
+                * loss_rejection_confidence_relational_kd
+            ),
+            "discovery_pu_margin": (
+                alpha_discovery_rejection_pu_feature_margin
+                * loss_discovery_rejection_pu_feature_margin
+            ),
+            "discovery_boundary": (
+                alpha_discovery_rejection_boundary * loss_discovery_rejection_boundary
+            ),
+            "discovery_margin": (
+                alpha_discovery_rejection_feature_margin
+                * loss_discovery_rejection_feature_margin
+            ),
+            "discovery_separation": (
+                alpha_discovery_rejection_feature_separation
+                * loss_discovery_rejection_feature_separation
+            ),
+            "discovery_knn": (
+                alpha_discovery_rejection_knn_boundary
+                * loss_discovery_rejection_knn_boundary
+            ),
+            "uncertainty_margin": (
+                alpha_discovery_uncertainty_feature_margin
+                * loss_discovery_uncertainty_feature_margin
+            ),
+            "uncertainty_separation": (
+                alpha_discovery_uncertainty_separation
+                * loss_discovery_uncertainty_separation
+            ),
+            "uncertainty_pu": alpha_discovery_uncertainty_pu * loss_discovery_uncertainty_pu,
+            "outlier_margin": (
+                alpha_outlier_rejection_feature_margin
+                * loss_outlier_rejection_feature_margin
+            ),
+            "outlier_uncertainty": alpha_outlier_uncertainty * loss_outlier_uncertainty,
+            "outlier_uniform": (
+                alpha_outlier_rejection_uniform * loss_outlier_rejection_uniform
+            ),
+            "vos_rejection": alpha_vos_rejection * loss_vos_rejection,
+        }
+        rejection_auxiliary_weights = {
+            "episode_pseudonovel": alpha_rejection_episode_pseudonovel,
+            "kd": alpha_rejection_kd,
+            "feat_kd": alpha_rejection_feat_kd,
+            "relational_kd": alpha_rejection_relational_kd,
+            "confidence_relational_kd": alpha_rejection_confidence_relational_kd,
+            "discovery_pu_margin": alpha_discovery_rejection_pu_feature_margin,
+            "discovery_boundary": alpha_discovery_rejection_boundary,
+            "discovery_margin": alpha_discovery_rejection_feature_margin,
+            "discovery_separation": alpha_discovery_rejection_feature_separation,
+            "discovery_knn": alpha_discovery_rejection_knn_boundary,
+            "uncertainty_margin": alpha_discovery_uncertainty_feature_margin,
+            "uncertainty_separation": alpha_discovery_uncertainty_separation,
+            "uncertainty_pu": alpha_discovery_uncertainty_pu,
+            "outlier_margin": alpha_outlier_rejection_feature_margin,
+            "outlier_uncertainty": alpha_outlier_uncertainty,
+            "outlier_uniform": alpha_outlier_rejection_uniform,
+            "vos_rejection": alpha_vos_rejection,
+        }
+        rejection_auxiliary_objective = sum(
+            rejection_auxiliary_objectives.values(),
+            loss.new_zeros(()),
+        )
         if audit_loss_gradients:
             gradient_diagnostics = compute_encoder_gradient_diagnostics(
                 {
                     "ce": loss_ce,
                     "kd": loss_kd,
+                    "centered_feat_kd_term": (
+                        alpha_centered_feat_kd * loss_centered_feat_kd
+                    ),
+                    "class_center_feat_kd_term": (
+                        alpha_class_center_feat_kd * loss_class_center_feat_kd
+                    ),
+                    "class_holdout_proxy_term": (
+                        alpha_class_holdout_proxy * loss_class_holdout_proxy
+                    ),
+                    "classification_view_consistency_term": (
+                        alpha_classification_view_consistency
+                        * loss_classification_view_consistency
+                    ),
+                    # Record the coefficient-scaled relation term so the
+                    # audit reflects the gradient that actually contributes
+                    # to the optimizer objective, not only its raw loss.
+                    "relational_kd_term": alpha_relational_kd * loss_relational_kd,
                     "supcon": loss_supcon,
                     "unc": loss_unc,
                     "discovery_uncertainty_pu": loss_discovery_uncertainty_pu,
@@ -4463,6 +5190,10 @@ def train_one_epoch_student(
                 {
                     "known_uncertainty_term": alpha_unc * loss_unc,
                     "known_ce_term": alpha_rejection_known_ce * loss_rejection_ce,
+                    "episode_pseudonovel_term": (
+                        alpha_rejection_episode_pseudonovel
+                        * loss_rejection_episode_pseudonovel
+                    ),
                     "supcon_term": alpha_rejection_supcon * loss_rejection_supcon,
                     "center_term": alpha_rejection_center * loss_rejection_center,
                     "decorrelation_term": (
@@ -4473,6 +5204,13 @@ def train_one_epoch_student(
                     ),
                     "kd_term": alpha_rejection_kd * loss_rejection_kd,
                     "feat_kd_term": alpha_rejection_feat_kd * loss_rejection_feat_kd,
+                    "relational_kd_term": (
+                        alpha_rejection_relational_kd * loss_rejection_relational_kd
+                    ),
+                    "confidence_relational_kd_term": (
+                        alpha_rejection_confidence_relational_kd
+                        * loss_rejection_confidence_relational_kd
+                    ),
                     "discovery_consistency_term": (
                         alpha_discovery_rejection_consistency
                         * loss_discovery_rejection_consistency
@@ -4480,6 +5218,10 @@ def train_one_epoch_student(
                     "discovery_score_consistency_term": (
                         alpha_discovery_rejection_score_consistency
                         * loss_discovery_rejection_score_consistency
+                    ),
+                    "discovery_rank_consistency_term": (
+                        alpha_discovery_rejection_rank_consistency
+                        * loss_discovery_rejection_rank_consistency
                     ),
                     "discovery_margin_term": (
                         alpha_discovery_rejection_feature_margin
@@ -4530,6 +5272,7 @@ def train_one_epoch_student(
                 prefix="rejection",
                 pair_names=(
                     ("known_uncertainty_term", "known_ce_term"),
+                    ("known_ce_term", "episode_pseudonovel_term"),
                     ("known_uncertainty_term", "discovery_uncertainty_pu_term"),
                     ("known_uncertainty_term", "outlier_uncertainty_term"),
                     ("known_ce_term", "kd_term"),
@@ -4544,14 +5287,116 @@ def train_one_epoch_student(
                     ("discovery_boundary_term", "outlier_uniform_term"),
                 ),
             )
+            structure_gradient_diagnostics = compute_parameter_gradient_diagnostics(
+                {
+                    "structure_supcon_term": (
+                        alpha_structure_supcon * loss_structure_supcon
+                    )
+                },
+                structure_parameters,
+                prefix="structure",
+            )
             gradient_diagnostics.update(rejection_gradient_diagnostics)
+            gradient_diagnostics.update(structure_gradient_diagnostics)
             gradient_diagnostics.update(classifier_gradient_diagnostics)
             gradient_audit_batches += 1
             for name, value in gradient_diagnostics.items():
                 gradient_audit_sums[name] = gradient_audit_sums.get(name, 0.0) + value
+        if audit_ce_encoder_gradient_first_batch and ce_encoder_gradient_norm_first_batch is None:
+            first_batch_encoder_parameters = list(student.encoder.parameters())
+            first_batch_gradient = compute_parameter_gradient_diagnostics(
+                {"ce": loss_ce}, first_batch_encoder_parameters
+            )
+            ce_encoder_gradient_norm_first_batch = first_batch_gradient["grad_norm_ce"]
+        classifier_before_step = (
+            [parameter.detach().clone() for parameter in classifier_parameters]
+            if audit_loss_gradients
+            else None
+        )
         optimizer.zero_grad()
-        loss.backward()
+        if rejection_gradient_conflict_mode != "off" and rejection_parameters:
+            rejection_gradient_conflict_total_batches += 1
+            reference_gradients = _parameter_gradients_or_zeros(
+                rejection_known_objective, rejection_parameters
+            )
+            if rejection_gradient_conflict_mode == "project_auxiliary_componentwise":
+                rejection_gradient_componentwise_total_batches += 1
+                active_auxiliary_objectives = {
+                    name: objective
+                    for name, objective in rejection_auxiliary_objectives.items()
+                    if rejection_auxiliary_weights[name] != 0.0
+                    and objective.requires_grad
+                }
+                rejection_gradient_componentwise_active_terms_sum += len(
+                    active_auxiliary_objectives
+                )
+                auxiliary_gradients = {
+                    name: _parameter_gradients_or_zeros(objective, rejection_parameters)
+                    for name, objective in active_auxiliary_objectives.items()
+                }
+                projected_gradients, component_stats = (
+                    project_auxiliary_gradients_componentwise_against_reference(
+                        reference_gradients,
+                        auxiliary_gradients,
+                        rejection_parameters,
+                    )
+                )
+                conflict_count = 0
+                projection_sum = 0.0
+                for name, details in component_stats.items():
+                    rejection_gradient_componentwise_seen_batches[name] = (
+                        rejection_gradient_componentwise_seen_batches.get(name, 0) + 1
+                    )
+                    rejection_gradient_componentwise_conflict_counts[name] = (
+                        rejection_gradient_componentwise_conflict_counts.get(name, 0)
+                        + int(details["conflict"])
+                    )
+                    rejection_gradient_componentwise_projection_sums[name] = (
+                        rejection_gradient_componentwise_projection_sums.get(name, 0.0)
+                        + float(details["projection_fraction"])
+                    )
+                    conflict_count += int(details["conflict"])
+                    projection_sum += float(details["projection_fraction"])
+                rejection_gradient_conflict_batches += int(conflict_count > 0)
+                rejection_gradient_conflict_projection_sum += projection_sum / max(
+                    len(component_stats), 1
+                )
+            else:
+                auxiliary_gradients = _parameter_gradients_or_zeros(
+                    rejection_auxiliary_objective, rejection_parameters
+                )
+                projected_gradients, conflict_stats = (
+                    project_auxiliary_gradient_against_reference(
+                        reference_gradients,
+                        auxiliary_gradients,
+                        rejection_parameters,
+                    )
+                )
+                rejection_gradient_conflict_batches += int(conflict_stats["conflict"])
+                rejection_gradient_conflict_projection_sum += float(
+                    conflict_stats["projection_fraction"]
+                )
+            (loss - rejection_known_objective - rejection_auxiliary_objective).backward()
+            for parameter, reference, auxiliary in zip(
+                rejection_parameters, reference_gradients, projected_gradients
+            ):
+                reference = reference if reference is not None else torch.zeros_like(parameter)
+                gradient = reference.detach() + auxiliary.detach()
+                if parameter.grad is None:
+                    parameter.grad = gradient.clone()
+                else:
+                    parameter.grad.add_(gradient)
+        else:
+            loss.backward()
         optimizer.step()
+        if classifier_before_step is not None:
+            update_sq = sum(
+                (parameter.detach() - before).float().square().sum()
+                for parameter, before in zip(classifier_parameters, classifier_before_step)
+            )
+            student_classifier_update_meter.update(
+                float(update_sq.sqrt().item()), images.size(0)
+            )
         if (
             joint_pseudo_target_model is not None
             and joint_pseudo_target_novel_head is not None
@@ -4630,14 +5475,58 @@ def train_one_epoch_student(
             update_ema_model(discovery_selection_model, student, decay=discovery_ema_decay)
         ce_meter.update(loss_ce.item(), images.size(0))
         kd_meter.update(loss_kd.item(), images.size(0))
+        kd_target_meter.update(loss_kd_target.item(), images.size(0))
+        kd_non_target_meter.update(loss_kd_non_target.item(), images.size(0))
+        kd_non_target_weighted_meter.update(
+            loss_kd_non_target_weighted.item(), images.size(0)
+        )
         kd_weight_mean_meter.update(diagnostic_kd_weights.mean().item(), images.size(0))
         kd_weight_std_meter.update(
             diagnostic_kd_weights.std(unbiased=False).item(), images.size(0)
         )
         kd_weight_ess_meter.update(kd_weight_ess_fraction.item(), images.size(0))
+        kd_selective_active_fraction_meter.update(
+            selective_active_fraction.item(), images.size(0)
+        )
+        kd_target_repair_mean_meter.update(
+            kd_target_repair_mean.item(), images.size(0)
+        )
+        kd_error_repair_active_fraction_meter.update(
+            kd_error_repair_active_fraction.item(), images.size(0)
+        )
+        kd_error_repair_mean_meter.update(
+            kd_error_repair_mean.item(), images.size(0)
+        )
+        kd_confidence_target_repair_mean_meter.update(
+            kd_confidence_target_repair_mean.item(), images.size(0)
+        )
         feat_kd_meter.update(loss_feat_kd.item(), images.size(0))
+        centered_feat_kd_meter.update(loss_centered_feat_kd.item(), images.size(0))
+        centered_feat_kd_active_fraction_meter.update(
+            centered_feat_kd_active_fraction, images.size(0)
+        )
+        class_center_feat_kd_meter.update(
+            loss_class_center_feat_kd.item(), images.size(0)
+        )
+        class_center_feat_kd_active_fraction_meter.update(
+            class_center_feat_kd_active_fraction, images.size(0)
+        )
+        class_holdout_proxy_meter.update(loss_class_holdout_proxy.item(), images.size(0))
+        class_holdout_proxy_active_fraction_meter.update(
+            class_holdout_proxy_active_fraction, images.size(0)
+        )
+        classification_view_consistency_meter.update(
+            loss_classification_view_consistency.item(), images.size(0)
+        )
+        relational_kd_meter.update(loss_relational_kd.item(), images.size(0))
         unc_meter.update(loss_unc.item(), images.size(0))
         rejection_ce_meter.update(loss_rejection_ce.item(), images.size(0))
+        rejection_episode_pseudonovel_meter.update(
+            loss_rejection_episode_pseudonovel.item(), images.size(0)
+        )
+        rejection_episode_pseudonovel_fraction_meter.update(
+            float(episode_pseudo_novel_mask.float().mean().item()), images.size(0)
+        )
         rejection_supcon_meter.update(loss_rejection_supcon.item(), images.size(0))
         rejection_superclass_supcon_meter.update(
             loss_rejection_superclass_supcon.item(), images.size(0)
@@ -4651,8 +5540,20 @@ def train_one_epoch_student(
         )
         rejection_kd_meter.update(loss_rejection_kd.item(), images.size(0))
         rejection_feat_kd_meter.update(loss_rejection_feat_kd.item(), images.size(0))
+        rejection_relational_kd_meter.update(
+            loss_rejection_relational_kd.item(), images.size(0)
+        )
+        rejection_confidence_relational_kd_meter.update(
+            loss_rejection_confidence_relational_kd.item(), images.size(0)
+        )
+        rejection_confidence_relational_kd_gate_meter.update(
+            rejection_confidence_relational_kd_gate.item(), images.size(0)
+        )
         sc_meter.update(loss_supcon.item(), images.size(0))
         raw_sc_meter.update(loss_raw_supcon.item(), images.size(0))
+        structure_supcon_meter.update(
+            loss_structure_supcon.item(), images.size(0)
+        )
         proto_meter.update(loss_proto.item(), images.size(0))
         center_meter.update(loss_center.item(), images.size(0))
         radius_meter.update(loss_radius.item(), images.size(0))
@@ -4683,6 +5584,9 @@ def train_one_epoch_student(
         )
         discovery_rejection_score_consistency_meter.update(
             loss_discovery_rejection_score_consistency.item(), images.size(0)
+        )
+        discovery_rejection_rank_consistency_meter.update(
+            loss_discovery_rejection_rank_consistency.item(), images.size(0)
         )
         discovery_projection_consistency_meter.update(
             loss_discovery_projection_consistency.item(), images.size(0)
@@ -4818,13 +5722,47 @@ def train_one_epoch_student(
     stats = {
         "ce": ce_meter.avg,
         "kd": kd_meter.avg,
-        "kd_uncertainty_weight_applied": bool(kd_mode == "uncertainty"),
+        "kd_target": kd_target_meter.avg,
+        "kd_non_target": kd_non_target_meter.avg,
+        "kd_non_target_weighted": kd_non_target_weighted_meter.avg,
+        "kd_uncertainty_weight_applied": bool(
+            kd_mode in {"uncertainty", "uncertainty_decoupled"}
+        ),
+        "kd_quality_weight_applied": bool(kd_mode == "quality_aware"),
+        "kd_target_repair_applied": bool(kd_mode == "uncertainty_target_repair"),
+        "kd_error_repair_applied": bool(kd_mode in {"teacher_error_repair", "uncertainty_error_repair"}),
+        "kd_selective_applied": bool(kd_mode == "selective"),
+        "kd_selective_active_fraction": kd_selective_active_fraction_meter.avg,
+        "kd_target_repair_mean": kd_target_repair_mean_meter.avg,
+        "kd_error_repair_active_fraction": kd_error_repair_active_fraction_meter.avg,
+        "kd_error_repair_mean": kd_error_repair_mean_meter.avg,
+        "kd_confidence_target_repair_applied": bool(kd_mode == "confidence_target_repair"),
+        "kd_confidence_target_repair_mean": kd_confidence_target_repair_mean_meter.avg,
+        "kd_quality_floor": float(kd_quality_floor),
+        "kd_quality_power": float(kd_quality_power),
+        "kd_quality_weight_mode": str(kd_quality_weight_mode),
         "kd_weight_mean": kd_weight_mean_meter.avg,
         "kd_weight_std": kd_weight_std_meter.avg,
         "kd_weight_ess_fraction": kd_weight_ess_meter.avg,
         "feat_kd": feat_kd_meter.avg,
+        "centered_feat_kd": centered_feat_kd_meter.avg,
+        "centered_feat_kd_active_fraction": centered_feat_kd_active_fraction_meter.avg,
+        "class_center_feat_kd": class_center_feat_kd_meter.avg,
+        "class_center_feat_kd_active_fraction": class_center_feat_kd_active_fraction_meter.avg,
+        "class_holdout_proxy": class_holdout_proxy_meter.avg,
+        "class_holdout_proxy_active_fraction": class_holdout_proxy_active_fraction_meter.avg,
+        "classification_view_consistency": classification_view_consistency_meter.avg,
+        "classification_view_consistency_applied": bool(
+            alpha_classification_view_consistency > 0.0
+        ),
+        "paired_classification_views": bool(paired_classification_views),
+        "relational_kd": relational_kd_meter.avg,
         "unc": unc_meter.avg,
         "rejection_ce": rejection_ce_meter.avg,
+        "rejection_episode_pseudonovel": rejection_episode_pseudonovel_meter.avg,
+        "rejection_episode_pseudonovel_fraction": (
+            rejection_episode_pseudonovel_fraction_meter.avg
+        ),
         "rejection_supcon": rejection_supcon_meter.avg,
         "rejection_superclass_supcon": rejection_superclass_supcon_meter.avg,
         "rejection_center": rejection_center_meter.avg,
@@ -4832,8 +5770,12 @@ def train_one_epoch_student(
         "rejection_variance_floor": rejection_variance_floor_meter.avg,
         "rejection_kd": rejection_kd_meter.avg,
         "rejection_feat_kd": rejection_feat_kd_meter.avg,
+        "rejection_relational_kd": rejection_relational_kd_meter.avg,
+        "rejection_confidence_relational_kd": rejection_confidence_relational_kd_meter.avg,
+        "rejection_confidence_relational_kd_gate_fraction": rejection_confidence_relational_kd_gate_meter.avg,
         "supcon": sc_meter.avg,
         "raw_supcon": raw_sc_meter.avg,
+        "structure_supcon": structure_supcon_meter.avg,
         "proto": proto_meter.avg,
         "center": center_meter.avg,
         "radius": radius_meter.avg,
@@ -4856,6 +5798,9 @@ def train_one_epoch_student(
         "discovery_rejection_consistency": discovery_rejection_consistency_meter.avg,
         "discovery_rejection_score_consistency": (
             discovery_rejection_score_consistency_meter.avg
+        ),
+        "discovery_rejection_rank_consistency": (
+            discovery_rejection_rank_consistency_meter.avg
         ),
         "discovery_projection_consistency": discovery_projection_consistency_meter.avg,
         "discovery_uncertainty_feature_margin": discovery_uncertainty_feature_margin_meter.avg,
@@ -4893,17 +5838,25 @@ def train_one_epoch_student(
         "discovery_known_anchor_ratio": discovery_known_anchor_ratio_meter.avg,
         "discovery_known_anchor_known_fraction": (
             discovery_known_anchor_known_fraction_meter.avg
+            if allow_discovery_label_diagnostics
+            else None
         ),
         "feature_candidate_ratio": feature_candidate_ratio_meter.avg,
         "feature_candidate_weight_mean": feature_candidate_weight_mean_meter.avg,
         "feature_candidate_known_fraction": (
             feature_candidate_known_fraction_meter.avg
+            if allow_discovery_label_diagnostics
+            else None
         ),
         "feature_candidate_unknown_recall": (
             feature_candidate_unknown_recall_meter.avg
+            if allow_discovery_label_diagnostics
+            else None
         ),
         "feature_candidate_known_selection_rate": (
             feature_candidate_known_selection_rate_meter.avg
+            if allow_discovery_label_diagnostics
+            else None
         ),
         "feature_candidate_novel_recall_by_raw_label": {
             raw_label: {
@@ -4915,7 +5868,7 @@ def train_one_epoch_student(
                 ),
             }
             for raw_label in sorted(feature_candidate_novel_total_by_raw_label, key=int)
-        },
+        } if allow_discovery_label_diagnostics else None,
         "feature_candidate_novel_recall_summary": {
             "classes": int(len(feature_candidate_novel_total_by_raw_label)),
             "min": float(
@@ -4946,7 +5899,8 @@ def train_one_epoch_student(
                     for key in feature_candidate_novel_total_by_raw_label
                 )
             ),
-        },
+        } if allow_discovery_label_diagnostics else None,
+        "discovery_label_diagnostics_enabled": bool(allow_discovery_label_diagnostics),
         "feature_candidate_view_agreement": (
             feature_candidate_view_agreement_meter.avg
         ),
@@ -4994,8 +5948,41 @@ def train_one_epoch_student(
     }
     if audit_loss_gradients:
         stats["gradient_audit_batches"] = gradient_audit_batches
+        stats["student_classifier_update_norm"] = student_classifier_update_meter.avg
         for name, total in gradient_audit_sums.items():
             stats[f"gradient_audit_{name}"] = total / max(gradient_audit_batches, 1)
+    if audit_ce_encoder_gradient_first_batch:
+        stats["ce_encoder_gradient_norm_first_batch"] = float(
+            ce_encoder_gradient_norm_first_batch or 0.0
+        )
+    stats["rejection_gradient_conflict_mode"] = rejection_gradient_conflict_mode
+    stats["rejection_gradient_conflict_rate"] = (
+        rejection_gradient_conflict_batches / max(rejection_gradient_conflict_total_batches, 1)
+        if rejection_gradient_conflict_mode != "off"
+        else 0.0
+    )
+    stats["rejection_gradient_conflict_projection_fraction"] = (
+        rejection_gradient_conflict_projection_sum / max(rejection_gradient_conflict_total_batches, 1)
+        if rejection_gradient_conflict_mode != "off"
+        else 0.0
+    )
+    if rejection_gradient_conflict_mode == "project_auxiliary_componentwise":
+        stats["rejection_gradient_componentwise_active_terms_per_batch"] = (
+            rejection_gradient_componentwise_active_terms_sum
+            / max(rejection_gradient_componentwise_total_batches, 1)
+        )
+        for name in sorted(rejection_gradient_componentwise_conflict_counts):
+            safe_name = name.replace("-", "_")
+            stats[f"rejection_gradient_componentwise_{safe_name}_conflict_rate"] = (
+                rejection_gradient_componentwise_conflict_counts[name]
+                / max(rejection_gradient_componentwise_seen_batches[name], 1)
+            )
+            stats[
+                f"rejection_gradient_componentwise_{safe_name}_projection_fraction"
+            ] = (
+                rejection_gradient_componentwise_projection_sums[name]
+                / max(rejection_gradient_componentwise_seen_batches[name], 1)
+            )
     return stats
 
 
@@ -5029,6 +6016,7 @@ def evaluate_representation_geometry(model, loader, device, num_classes: int):
     was_training = model.training
     model.eval()
     feature_chunks = []
+    raw_feature_chunks = []
     label_chunks = []
     try:
         for batch in loader:
@@ -5036,7 +6024,9 @@ def evaluate_representation_geometry(model, loader, device, num_classes: int):
             outputs = model(images)
             valid = (labels >= 0) & (labels < int(num_classes))
             if valid.any():
-                feature_chunks.append(F.normalize(outputs["features"][valid].float(), dim=-1).cpu())
+                raw_features = outputs["features"][valid].float()
+                raw_feature_chunks.append(raw_features.cpu())
+                feature_chunks.append(F.normalize(raw_features, dim=-1).cpu())
                 label_chunks.append(labels[valid].cpu())
     finally:
         model.train(was_training)
@@ -5044,12 +6034,30 @@ def evaluate_representation_geometry(model, loader, device, num_classes: int):
     if not feature_chunks:
         return {
             "geometry_samples": 0,
+            "feature_finite": False,
+            "feature_raw_norm_mean": float("nan"),
+            "feature_raw_norm_max": float("nan"),
+            "feature_across_sample_std_mean": float("nan"),
+            "feature_is_collapsed": True,
             "feature_within_mean": float("nan"),
             "feature_within_q95": float("nan"),
             "nearest_center_distance": float("nan"),
             "center_margin": float("nan"),
         }
 
+    raw_features = torch.cat(raw_feature_chunks, dim=0)
+    feature_finite = bool(torch.isfinite(raw_features).all())
+    raw_norms = torch.linalg.vector_norm(raw_features, dim=1)
+    feature_raw_norm_mean = float(raw_norms.mean())
+    feature_raw_norm_max = float(raw_norms.max())
+    feature_across_sample_std_mean = float(
+        raw_features.std(dim=0, unbiased=False).mean()
+    )
+    feature_is_collapsed = (
+        not feature_finite
+        or feature_raw_norm_max <= 1e-8
+        or feature_across_sample_std_mean <= 1e-8
+    )
     features = torch.cat(feature_chunks, dim=0).numpy()
     labels = torch.cat(label_chunks, dim=0).numpy()
     centers = []
@@ -5078,6 +6086,11 @@ def evaluate_representation_geometry(model, loader, device, num_classes: int):
     within_q95 = float(np.quantile(within_distances, 0.95)) if within_distances else float("nan")
     return {
         "geometry_samples": int(len(features)),
+        "feature_finite": feature_finite,
+        "feature_raw_norm_mean": feature_raw_norm_mean,
+        "feature_raw_norm_max": feature_raw_norm_max,
+        "feature_across_sample_std_mean": feature_across_sample_std_mean,
+        "feature_is_collapsed": bool(feature_is_collapsed),
         "feature_within_mean": within_mean,
         "feature_within_q95": within_q95,
         "nearest_center_distance": nearest_center_distance,
@@ -5286,14 +6299,16 @@ def extract_outputs(
     all_rejection_features = []
     all_rejection_logits = []
     all_projections = []
+    all_structure_features = []
     all_odin_msp = []
     all_odin_logits = []
     all_react_energy = []
     all_labels = []
     all_raw = []
     all_known = []
+    all_source_indices = []
     for batch in tqdm(loader, desc="extract", leave=False):
-        images, labels, raw_labels, is_known, _ = batch
+        images, labels, raw_labels, is_known, source_index = batch
         images = images.to(device)
         with torch.no_grad():
             mc = model.mc_predict(images, mc_samples=mc_samples)
@@ -5306,6 +6321,10 @@ def extract_outputs(
         all_aleatoric.append(mc["aleatoric"].cpu())
         all_head_uncertainty.append(mc["head_uncertainty"].cpu())
         all_features.append(out["features"].cpu())
+        structure_features = out.get("structure_features")
+        if structure_features is None:
+            structure_features = out["features"]
+        all_structure_features.append(structure_features.cpu())
         normalized_features = F.normalize(out["features"].detach(), dim=-1)
         normalized_prototypes = F.normalize(model.classifier.weight.detach(), dim=-1)
         all_prototype_similarity.append(
@@ -5338,6 +6357,7 @@ def extract_outputs(
         all_labels.append(labels)
         all_raw.append(raw_labels)
         all_known.append(is_known)
+        all_source_indices.append(source_index)
     outputs = {
         "logits": torch.cat(all_logits).numpy(),
         "probs": torch.cat(all_probs).numpy(),
@@ -5348,12 +6368,14 @@ def extract_outputs(
         "head_uncertainty": torch.cat(all_head_uncertainty).numpy(),
         "feature_norm": torch.cat(all_feature_norm).numpy(),
         "features": torch.cat(all_features).numpy(),
+        "structure_features": torch.cat(all_structure_features).numpy(),
         "prototype_similarity": torch.cat(all_prototype_similarity).numpy(),
         "rejection_features": torch.cat(all_rejection_features).numpy(),
         "projections": torch.cat(all_projections).numpy(),
         "labels": torch.cat(all_labels).numpy(),
         "raw_labels": torch.cat(all_raw).numpy(),
         "is_known": torch.cat(all_known).numpy(),
+        "source_index": torch.cat(all_source_indices).numpy(),
     }
     if all_odin_msp:
         outputs["odin_msp"] = torch.cat(all_odin_msp).numpy()
@@ -5513,6 +6535,53 @@ def build_rejector_features(
     return np.concatenate([base_features, summary], axis=1)
 
 
+def rejection_feature_input_keys(feature_mode: str = "embedding") -> tuple[str, ...]:
+    """Return the model-output arrays required to rebuild rejector features.
+
+    The returned keys deliberately exclude derived support scores.  A support
+    model is persisted separately and ``attach_known_support_score`` rebuilds
+    those scores from the frozen feature representation and boundary.
+    """
+    mode = str(feature_mode)
+    supported = {
+        "embedding",
+        "rejection_embedding",
+        "augmented",
+        "support_augmented",
+        "predicted_support_augmented",
+        "uncertainty_augmented",
+        "support_uncertainty_augmented",
+        "rejection_uncertainty_augmented",
+        "rejection_support_uncertainty_augmented",
+        "rejection_support_augmented",
+        "rejection_balanced_support_augmented",
+        "rejection_logit_augmented",
+        "rejection_support_logit_augmented",
+        "prototype_augmented",
+        "prototype_support_augmented",
+    }
+    if mode not in supported:
+        raise ValueError(f"Unsupported rejector feature mode: {mode}")
+
+    keys = ["features"]
+    if mode == "rejection_embedding" or mode.startswith("rejection_"):
+        keys.append("rejection_features")
+    if mode != "embedding" and mode != "rejection_embedding":
+        keys.extend(["logits", "probs", "entropy", "head_uncertainty"])
+    if mode in {
+        "uncertainty_augmented",
+        "support_uncertainty_augmented",
+        "rejection_uncertainty_augmented",
+        "rejection_support_uncertainty_augmented",
+    }:
+        keys.extend(["epistemic", "expected_entropy", "aleatoric"])
+    if mode in {"rejection_logit_augmented", "rejection_support_logit_augmented"}:
+        keys.append("rejection_logits")
+    if mode in {"prototype_augmented", "prototype_support_augmented"}:
+        keys.append("prototype_similarity")
+    return tuple(dict.fromkeys(keys))
+
+
 def fit_feature_rejector(
     known_outputs: Dict[str, np.ndarray],
     unknown_outputs: Dict[str, np.ndarray],
@@ -5590,6 +6659,124 @@ def fit_feature_rejector(
         )
     rejector.fit(features, labels)
     return rejector
+
+
+class ClassHoldoutRejectorEnsemble:
+    """Aggregate rejectors trained on known-class holdout surrogate tasks.
+
+    Each fold treats one labeled known class as a temporary surrogate unknown
+    and all remaining known classes as known.  No discovery-pool samples are
+    used for fitting.  The fixed mean over fold scores makes the training
+    protocol deterministic and avoids selecting a fold with test information.
+    """
+
+    def __init__(self, rejectors, holdout_classes, feature_mode="embedding"):
+        self.rejectors_ = tuple(rejectors)
+        self.holdout_classes_ = np.asarray(holdout_classes, dtype=np.int64)
+        self.classes_ = self.holdout_classes_.copy()
+        self.feature_mode_ = str(feature_mode)
+        self.aggregation_ = "mean"
+
+    def decision_function(self, values):
+        values = np.asarray(values, dtype=np.float32)
+        if values.ndim != 2:
+            raise ValueError("rejector features must be a 2-D array")
+        if not self.rejectors_:
+            raise ValueError("class-holdout ensemble has no fitted rejectors")
+        fold_scores = []
+        for rejector in self.rejectors_:
+            if hasattr(rejector, "decision_function"):
+                score = rejector.decision_function(values)
+            else:
+                probability = rejector.predict_proba(values)[:, 1]
+                probability = np.clip(probability, 1e-6, 1.0 - 1e-6)
+                score = np.log(probability) - np.log1p(-probability)
+            fold_scores.append(np.asarray(score, dtype=np.float64).reshape(-1))
+        return np.mean(np.stack(fold_scores, axis=0), axis=0)
+
+    def predict_proba(self, values):
+        score = self.decision_function(values)
+        probability = 1.0 / (1.0 + np.exp(-np.clip(score, -40.0, 40.0)))
+        return np.stack([1.0 - probability, probability], axis=1)
+
+    def score_outputs(self, outputs, feature_mode=None):
+        requested_mode = self.feature_mode_ if feature_mode is None else str(feature_mode)
+        if requested_mode != self.feature_mode_:
+            raise ValueError(
+                "class-holdout rejector was fitted with "
+                f"feature_mode={self.feature_mode_!r}, got {requested_mode!r}"
+            )
+        features = build_rejector_features(outputs, feature_mode=self.feature_mode_)
+        return self.decision_function(features)
+
+
+def fit_class_holdout_rejector_ensemble(
+    known_outputs: Dict[str, np.ndarray],
+    max_samples: int | None = None,
+    seed: int = 42,
+    feature_mode: str = "embedding",
+    model_type: str = "logistic",
+    max_classes: int = 0,
+):
+    """Fit a known-only ensemble using leave-one-class-out surrogate unknowns.
+
+    This creates a supervised proxy for the missing hard-unknown boundary:
+    one known class is held out as the positive (unknown) side in each fold,
+    while the remaining known classes form the known side.  Discovery and test
+    samples are intentionally absent from this function's inputs.
+    """
+    if feature_mode != "embedding":
+        raise ValueError(
+            "class-holdout rejector currently supports feature_mode='embedding' only"
+        )
+    if model_type != "logistic":
+        raise ValueError(
+            "class-holdout rejector currently supports model_type='logistic' only"
+        )
+    if "features" not in known_outputs or "labels" not in known_outputs:
+        raise ValueError("class-holdout fitting requires known features and labels")
+    features = np.asarray(known_outputs["features"], dtype=np.float32)
+    labels = np.asarray(known_outputs["labels"], dtype=np.int64).reshape(-1)
+    if features.ndim != 2 or len(features) == 0:
+        raise ValueError("known outputs must contain a non-empty 2-D feature array")
+    if labels.shape != (len(features),) or np.any(labels < 0):
+        raise ValueError("class-holdout fitting requires one valid known label per feature")
+    classes = np.unique(labels)
+    if len(classes) < 2:
+        raise ValueError("class-holdout rejector requires at least two known classes")
+    if max_classes < 0:
+        raise ValueError("max_classes must be non-negative")
+    if max_classes:
+        if max_classes < 2:
+            raise ValueError("max_classes must be at least two when specified")
+        classes = classes[: int(max_classes)]
+
+    fold_rejectors = []
+    for fold_index, holdout_class in enumerate(classes):
+        unknown_mask = labels == holdout_class
+        known_mask = ~unknown_mask
+        fold_known = {
+            "features": features[known_mask],
+            "labels": labels[known_mask],
+        }
+        fold_unknown = {"features": features[unknown_mask]}
+        if len(fold_known["features"]) == 0 or len(fold_unknown["features"]) == 0:
+            raise ValueError(f"empty class-holdout fold for class {int(holdout_class)}")
+        fold_rejectors.append(
+            fit_feature_rejector(
+                fold_known,
+                fold_unknown,
+                max_samples=max_samples,
+                seed=int(seed) + fold_index,
+                feature_mode=feature_mode,
+                model_type=model_type,
+            )
+        )
+    return ClassHoldoutRejectorEnsemble(
+        fold_rejectors,
+        classes,
+        feature_mode=feature_mode,
+    )
 
 
 def fit_virtual_outlier_rejector(
@@ -6117,6 +7304,10 @@ def attach_feature_rejector_score(
     outputs: Dict[str, np.ndarray], rejector, feature_mode: str = "embedding"
 ) -> None:
     """Attach a higher-is-more-unknown decision score to extracted outputs."""
+    if hasattr(rejector, "score_outputs"):
+        score = rejector.score_outputs(outputs, feature_mode=feature_mode)
+        outputs["feature_rejector_score"] = np.asarray(score).astype(np.float64)
+        return
     features = build_rejector_features(outputs, feature_mode=feature_mode)
     if hasattr(rejector, "decision_function"):
         score = rejector.decision_function(features)
@@ -6786,6 +7977,62 @@ def compute_reciprocal_score(features: np.ndarray, reciprocal_points: np.ndarray
     return (feat @ points.T).max(axis=1)
 
 
+def compute_hierarchical_entropy(
+    logits: np.ndarray,
+    known_class_coarse_ids: Sequence[int],
+) -> tuple[np.ndarray, np.ndarray]:
+    """Measure uncertainty inside the predicted CIFAR-100 coarse category.
+
+    ``logits`` contains only the known fine-class columns.  The coarse class
+    is selected by aggregating its fine-class logits with log-sum-exp, then a
+    second softmax is applied only to the known fine classes inside that
+    coarse class.  This isolates ambiguity among semantically related known
+    classes instead of mixing it with uncertainty across unrelated classes.
+
+    Returns the raw local entropy and the predicted coarse-class ids.
+    """
+    logits = np.asarray(logits, dtype=float)
+    if logits.ndim != 2:
+        raise ValueError("logits must be a 2-D array")
+    coarse_ids = np.asarray(list(known_class_coarse_ids), dtype=int)
+    if coarse_ids.ndim != 1 or len(coarse_ids) != logits.shape[1]:
+        raise ValueError(
+            "known_class_coarse_ids must contain one coarse id for every logit column"
+        )
+    if len(coarse_ids) == 0:
+        raise ValueError("known_class_coarse_ids must not be empty")
+    groups = {}
+    for class_index, coarse_id in enumerate(coarse_ids.tolist()):
+        groups.setdefault(int(coarse_id), []).append(class_index)
+    if any(len(indices) == 0 for indices in groups.values()):
+        raise ValueError("each coarse class must contain at least one known fine class")
+
+    coarse_keys = sorted(groups)
+    coarse_logits = np.stack(
+        [np.logaddexp.reduce(logits[:, groups[coarse_id]], axis=1) for coarse_id in coarse_keys],
+        axis=1,
+    )
+    predicted_coarse_index = np.argmax(coarse_logits, axis=1)
+    predicted_coarse = np.asarray(
+        [coarse_keys[int(index)] for index in predicted_coarse_index], dtype=int
+    )
+
+    entropy = np.empty(logits.shape[0], dtype=float)
+    for coarse_index, coarse_id in enumerate(coarse_keys):
+        sample_mask = predicted_coarse_index == coarse_index
+        if not np.any(sample_mask):
+            continue
+        local_logits = logits[np.ix_(sample_mask, groups[coarse_id])]
+        local_logits = local_logits - np.max(local_logits, axis=1, keepdims=True)
+        local_probs = np.exp(local_logits)
+        local_probs /= np.sum(local_probs, axis=1, keepdims=True)
+        local_entropy = -np.sum(
+            local_probs * np.log(np.clip(local_probs, 1e-12, None)), axis=1
+        )
+        entropy[sample_mask] = local_entropy
+    return entropy, predicted_coarse
+
+
 def compute_open_score(
     outputs: Dict[str, np.ndarray],
     prototypes: np.ndarray | None = None,
@@ -6796,6 +8043,7 @@ def compute_open_score(
     fusion_base_score: str = "normalized_entropy_min_class_knn",
     fusion_rejector_weight: float = 0.5,
     uncertainty_score_weight: float = 0.5,
+    known_class_coarse_ids: Sequence[int] | None = None,
 ):
     entropy = outputs["entropy"]
     epistemic = outputs["epistemic"]
@@ -7223,6 +8471,25 @@ def compute_open_score(
             - (np.asarray(outputs["feature_norm"], dtype=float) - normalization["feature_norm"]["mean"])
             / normalization["feature_norm"]["std"]
         )
+    elif score_mode in {"hierarchical_entropy", "normalized_hierarchical_entropy"}:
+        if known_class_coarse_ids is None:
+            raise ValueError(
+                f"{score_mode} requires known_class_coarse_ids from the split taxonomy"
+            )
+        hierarchical_entropy, _ = compute_hierarchical_entropy(
+            outputs["logits"], known_class_coarse_ids
+        )
+        if score_mode == "hierarchical_entropy":
+            score = hierarchical_entropy
+        else:
+            if normalization is None or "hierarchical_entropy" not in normalization:
+                raise ValueError(
+                    "normalized_hierarchical_entropy requires known-validation normalization"
+                )
+            stats = normalization["hierarchical_entropy"]
+            score = (hierarchical_entropy - float(stats["mean"])) / max(
+                float(stats["std"]), 1e-6
+            )
     elif score_mode == "head_uncertainty":
         score = np.asarray(outputs["head_uncertainty"], dtype=float)
     elif score_mode == "feature_rejector":
@@ -7286,14 +8553,27 @@ def compute_open_score(
     elif score_mode in {
         "feature_rejector_uncertainty_fusion",
         "feature_rejector_uncertainty_conjunction",
+        "feature_rejector_uncertainty_rank_fusion",
     }:
         if "feature_rejector_score" not in outputs:
             raise ValueError(
                 f"{score_mode} requires a fitted rejector"
             )
-        if "calibrated_uncertainty_error" not in outputs:
+        uncertainty_key = (
+            "head_uncertainty"
+            if score_mode == "feature_rejector_uncertainty_rank_fusion"
+            else "calibrated_uncertainty_error"
+        )
+        if uncertainty_key not in outputs:
+            if score_mode == "feature_rejector_uncertainty_rank_fusion":
+                message = f"{score_mode} requires head_uncertainty"
+            else:
+                message = (
+                    f"{score_mode} requires calibrated uncertainty "
+                    "(calibrated_uncertainty_error)"
+                )
             raise ValueError(
-                f"{score_mode} requires validation-calibrated uncertainty"
+                message
             )
         if normalization is None:
             raise ValueError(
@@ -7310,14 +8590,36 @@ def compute_open_score(
                 float(stats["std"]), 1e-6
             )
 
-        rejector_component = normalized_component(
-            outputs["feature_rejector_score"], "feature_rejector_score"
-        )
-        uncertainty_component = normalized_component(
-            outputs["calibrated_uncertainty_error"],
-            "calibrated_uncertainty_error",
-        )
-        if score_mode == "feature_rejector_uncertainty_fusion":
+        if score_mode == "feature_rejector_uncertainty_rank_fusion":
+            rejector_reference = normalization.get(
+                "feature_rejector_score_rank_reference"
+            )
+            uncertainty_reference = normalization.get(
+                "head_uncertainty_rank_reference"
+            )
+            if rejector_reference is None or uncertainty_reference is None:
+                raise ValueError(
+                    "feature_rejector_uncertainty_rank_fusion requires "
+                    "known-validation rank references"
+                )
+            rejector_component = empirical_rank_normalize_numpy(
+                outputs["feature_rejector_score"], rejector_reference
+            )
+            uncertainty_component = empirical_rank_normalize_numpy(
+                outputs["head_uncertainty"], uncertainty_reference
+            )
+        else:
+            rejector_component = normalized_component(
+                outputs["feature_rejector_score"], "feature_rejector_score"
+            )
+            uncertainty_component = normalized_component(
+                outputs["calibrated_uncertainty_error"],
+                "calibrated_uncertainty_error",
+            )
+        if score_mode in {
+            "feature_rejector_uncertainty_fusion",
+            "feature_rejector_uncertainty_rank_fusion",
+        }:
             # Fixed 0.5/0.5 ablation: no validation/test-label tuning and no
             # extra fusion-weight search is permitted for this mechanism.
             score = 0.5 * rejector_component + 0.5 * uncertainty_component
@@ -7363,12 +8665,35 @@ def compute_open_score(
     return score, proto_dist
 
 
+def empirical_rank_normalize_numpy(
+    values: np.ndarray,
+    reference: dict | list | np.ndarray,
+) -> np.ndarray:
+    """Map scores to empirical CDF percentiles using a fixed reference set."""
+    values = np.asarray(values, dtype=float).reshape(-1)
+    if isinstance(reference, dict):
+        reference = reference.get("sorted")
+    if reference is None:
+        raise ValueError("empirical rank reference must contain sorted values")
+    reference = np.asarray(reference, dtype=float).reshape(-1)
+    if reference.size == 0:
+        raise ValueError("empirical rank reference must be non-empty")
+    if not np.isfinite(values).all() or not np.isfinite(reference).all():
+        raise ValueError("empirical rank inputs must be finite")
+    sorted_reference = np.sort(reference)
+    left = np.searchsorted(sorted_reference, values, side="left")
+    right = np.searchsorted(sorted_reference, values, side="right")
+    ranks = (left + right + 1.0) / (2.0 * float(sorted_reference.size))
+    return np.clip(ranks, 0.0, 1.0)
+
+
 def fit_score_normalization(
     outputs_known: Dict[str, np.ndarray],
     prototypes: np.ndarray | None,
     gaussian_stats: Dict[str, np.ndarray] | None = None,
     include_mahalanobis: bool = True,
-) -> Dict[str, Dict[str, float]]:
+    known_class_coarse_ids: Sequence[int] | None = None,
+) -> Dict[str, object]:
     """Fit score statistics using known validation samples only."""
     entropy = np.asarray(outputs_known["entropy"], dtype=float)
 
@@ -7378,15 +8703,33 @@ def fit_score_normalization(
         return {"mean": float(np.mean(values)), "std": max(std, 1e-6)}
 
     result = {"entropy": stats(entropy)}
+    if known_class_coarse_ids is not None:
+        hierarchical_entropy, _ = compute_hierarchical_entropy(
+            outputs_known["logits"], known_class_coarse_ids
+        )
+        result["hierarchical_entropy"] = stats(hierarchical_entropy)
     if "feature_norm" in outputs_known:
         result["feature_norm"] = stats(outputs_known["feature_norm"])
     result["epistemic"] = stats(outputs_known.get("epistemic", np.zeros_like(entropy)))
     result["aleatoric"] = stats(outputs_known.get("aleatoric", np.zeros_like(entropy)))
-    result["head_uncertainty"] = stats(
-        outputs_known.get("head_uncertainty", np.zeros_like(entropy))
+    head_uncertainty = np.asarray(
+        outputs_known.get("head_uncertainty", np.zeros_like(entropy)),
+        dtype=float,
     )
+    result["head_uncertainty"] = stats(head_uncertainty)
+    result["head_uncertainty_rank_reference"] = {
+        "sorted": np.sort(head_uncertainty).tolist(),
+        "count": int(head_uncertainty.size),
+    }
     if "feature_rejector_score" in outputs_known:
-        result["feature_rejector_score"] = stats(outputs_known["feature_rejector_score"])
+        feature_rejector_score = np.asarray(
+            outputs_known["feature_rejector_score"], dtype=float
+        )
+        result["feature_rejector_score"] = stats(feature_rejector_score)
+        result["feature_rejector_score_rank_reference"] = {
+            "sorted": np.sort(feature_rejector_score).tolist(),
+            "count": int(feature_rejector_score.size),
+        }
     if "calibrated_uncertainty_error" in outputs_known:
         result["calibrated_uncertainty_error"] = stats(
             outputs_known["calibrated_uncertainty_error"]
@@ -7725,6 +9068,49 @@ def calibrate_class_thresholds(
     return thresholds
 
 
+def calibrate_shrunk_class_thresholds(
+    scores_known: np.ndarray,
+    predicted_classes: np.ndarray,
+    num_classes: int,
+    percentile: float = 95.0,
+    min_samples: int = 5,
+    shrinkage_kappa: float = 20.0,
+) -> np.ndarray:
+    """Calibrate class thresholds with empirical-Bayes-style shrinkage.
+
+    Each class-specific validation quantile is shrunk toward the global
+    known-validation quantile according to ``n_c / (n_c + kappa)``.  Classes
+    with fewer than ``min_samples`` predictions use the global threshold.  The
+    procedure uses known validation data only and therefore does not require
+    unknown labels during calibration.
+    """
+    scores_known = np.asarray(scores_known, dtype=float)
+    predicted_classes = np.asarray(predicted_classes, dtype=int)
+    if scores_known.ndim != 1 or predicted_classes.shape != scores_known.shape:
+        raise ValueError("scores_known and predicted_classes must be matching 1-D arrays")
+    if int(num_classes) <= 0:
+        raise ValueError("num_classes must be positive")
+    if float(shrinkage_kappa) < 0.0:
+        raise ValueError("shrinkage_kappa must be non-negative")
+    if np.any((predicted_classes < 0) | (predicted_classes >= int(num_classes))):
+        raise ValueError("predicted_classes must be within [0, num_classes)")
+
+    global_threshold = calibrate_threshold(scores_known, percentile)
+    thresholds = np.full(int(num_classes), global_threshold, dtype=float)
+    required_samples = max(int(min_samples), 1)
+    kappa = float(shrinkage_kappa)
+    for class_id in range(int(num_classes)):
+        values = scores_known[predicted_classes == class_id]
+        if len(values) < required_samples:
+            continue
+        class_threshold = np.percentile(values, percentile)
+        weight = len(values) / (len(values) + kappa) if kappa > 0.0 else 1.0
+        thresholds[class_id] = (
+            weight * class_threshold + (1.0 - weight) * global_threshold
+        )
+    return thresholds
+
+
 def _rank_normalize_numpy(values: np.ndarray) -> np.ndarray:
     values = np.asarray(values, dtype=float)
     if len(values) <= 1:
@@ -7760,6 +9146,13 @@ def candidate_purification_score(
     if mode == "open_score":
         if open_score is None:
             raise ValueError("open_score purification requires an open-set score")
+        return _rank_normalize_numpy(open_score)
+    if mode == "risk_diversity":
+        if open_score is None:
+            raise ValueError("risk_diversity purification requires an open-set score")
+        # The score is used to seed and guide the diversity-aware selection.
+        # The actual farthest-point selection is performed in
+        # ``purify_candidate_mask`` where the feature vectors are available.
         return _rank_normalize_numpy(open_score)
     if mode == "entropy":
         return _rank_normalize_numpy(outputs["entropy"])
@@ -7860,7 +9253,7 @@ def purify_candidate_mask(
     keep_ratio: float = 1.0,
     open_score: np.ndarray | None = None,
 ) -> tuple[np.ndarray, dict]:
-    """Keep the highest-ranked rejected samples for clustering only."""
+    """Select a label-free subset of rejected samples for clustering only."""
     candidate_mask = np.asarray(candidate_mask, dtype=bool)
     before_count = int(candidate_mask.sum())
     if mode in {"none", "head_uncertainty_weighted"} or before_count <= 1:
@@ -7877,9 +9270,43 @@ def purify_candidate_mask(
         outputs, mode, open_score=open_score, candidate_mask=candidate_mask
     )
     indices = np.flatnonzero(candidate_mask)
-    order = np.argsort(scores[indices], kind="stable")[::-1]
+    if mode == "risk_diversity":
+        features = np.asarray(outputs.get("features"), dtype=np.float32)
+        if features.ndim != 2 or len(features) != len(candidate_mask):
+            raise ValueError(
+                "risk_diversity purification requires one 2-D feature vector per sample"
+            )
+        candidate_features = features[indices]
+        if not np.isfinite(candidate_features).all():
+            raise ValueError("risk_diversity purification received non-finite features")
+        norms = np.linalg.norm(candidate_features, axis=1, keepdims=True)
+        normalized_features = candidate_features / np.maximum(norms, 1e-12)
+        risk = np.asarray(scores[indices], dtype=float)
+
+        # Seed with the highest-risk candidate, then balance risk and distance
+        # from the already selected set.  This is a deterministic k-center-like
+        # selection rule: it reduces redundant candidates while retaining the
+        # detector's risk signal.  No labels or cluster assignments are used.
+        selected_local = np.zeros(len(indices), dtype=bool)
+        first = int(np.argmax(risk))
+        selected_local[first] = True
+        while int(selected_local.sum()) < keep_count:
+            selected = np.flatnonzero(selected_local)
+            similarities = normalized_features @ normalized_features[selected].T
+            min_distance = 1.0 - np.max(similarities, axis=1)
+            min_distance[selected_local] = -np.inf
+            finite_distance = np.where(np.isfinite(min_distance), min_distance, 0.0)
+            distance_component = np.clip(finite_distance / 2.0, 0.0, 1.0)
+            utility = 0.5 * risk + 0.5 * distance_component
+            utility[selected_local] = -np.inf
+            next_local = int(np.argmax(utility))
+            selected_local[next_local] = True
+        selected_indices = indices[selected_local]
+    else:
+        order = np.argsort(scores[indices], kind="stable")[::-1]
+        selected_indices = indices[order[:keep_count]]
     purified = np.zeros_like(candidate_mask)
-    purified[indices[order[:keep_count]]] = True
+    purified[selected_indices] = True
     return purified, {
         "mode": mode,
         "keep_ratio": float(keep_count / max(before_count, 1)),
@@ -8133,10 +9560,58 @@ def estimate_num_clusters(
     return selected
 
 
+K_FREE_AUTO_K_HEAD_FEATURES = frozenset(
+    {"novel", "novel_pca", "unified", "unified_pca"}
+)
+K_FREE_AUTO_K_HEAD_SCORE_MODES = frozenset(
+    {
+        "novel_msp",
+        "novel_entropy",
+        "unified_novel_mass",
+        "classwise_unified_novel_mass",
+        "normalized_unified_novel_mass_entropy",
+    }
+)
+
+
+def validate_k_free_auto_k_inputs(
+    cluster_k: int | str,
+    score_mode: str,
+    cluster_feature: str,
+    *,
+    external_novel_head: bool = False,
+    auto_calibrate_score: bool = False,
+):
+    """Reject novel-K-shaped signals from K-free Auto-K inputs."""
+    if cluster_k != "auto":
+        return
+    if cluster_feature in K_FREE_AUTO_K_HEAD_FEATURES:
+        raise ValueError(
+            "K-free Auto-K cannot use novel/unified head probabilities as "
+            "clustering features because the head output dimension may encode "
+            "a preset novel-class count; use feature/projection/structure "
+            "features instead"
+        )
+    if score_mode in K_FREE_AUTO_K_HEAD_SCORE_MODES:
+        raise ValueError(
+            "K-free Auto-K cannot use novel-head-derived score modes because "
+            "their output dimension or unified novel mass may encode a preset "
+            "novel-class count; use a known-only score"
+        )
+    if external_novel_head and (
+        score_mode == "auto" or auto_calibrate_score
+    ):
+        raise ValueError(
+            "K-free Auto-K cannot automatically select a discovery score "
+            "while an external novel head is attached; it would allow a "
+            "preset-K head to alter candidate-pool selection"
+        )
+
+
 def run_discovery(
     outputs: Dict[str, np.ndarray],
     threshold: float,
-    num_novel: int,
+    num_novel: int | None = None,
     prototypes: np.ndarray | None = None,
     score_mode: str = "full",
     normalization: Dict[str, Dict[str, float]] | None = None,
@@ -8144,6 +9619,7 @@ def run_discovery(
     fusion_base_score: str = "normalized_entropy_min_class_knn",
     fusion_rejector_weight: float = 0.5,
     uncertainty_score_weight: float = 0.5,
+    known_class_coarse_ids: Sequence[int] | None = None,
     cluster_k: int | str = "oracle",
     cluster_method: str = "kmeans",
     cluster_feature: str = "projection",
@@ -8158,11 +9634,15 @@ def run_discovery(
     candidate_purify: str = "none",
     candidate_keep_ratio: float = 1.0,
     enable_clustering: bool = True,
+    score_override: np.ndarray | None = None,
+    raw_score_override: np.ndarray | None = None,
+    boundary_mask_override: np.ndarray | None = None,
 ):
+    validate_k_free_auto_k_inputs(cluster_k, score_mode, cluster_feature)
     entropy = outputs["entropy"]
     epistemic = outputs["epistemic"]
     aleatoric = outputs["aleatoric"]
-    score, proto_dist = compute_open_score(
+    computed_score, proto_dist = compute_open_score(
         outputs,
         prototypes=prototypes,
         score_mode=score_mode,
@@ -8171,7 +9651,36 @@ def run_discovery(
         fusion_base_score=fusion_base_score,
         fusion_rejector_weight=fusion_rejector_weight,
         uncertainty_score_weight=uncertainty_score_weight,
+        known_class_coarse_ids=known_class_coarse_ids,
     )
+    computed_score = np.asarray(computed_score, dtype=float).reshape(-1)
+    raw_score = np.asarray(
+        computed_score if raw_score_override is None else raw_score_override,
+        dtype=float,
+    ).reshape(-1)
+    score = np.asarray(
+        computed_score if score_override is None else score_override,
+        dtype=float,
+    ).reshape(-1)
+    if len(score) != len(outputs["is_known"]):
+        raise ValueError(
+            "score_override must have one value per discovery sample: "
+            f"got {len(score)} for {len(outputs['is_known'])} samples"
+        )
+    if len(raw_score) != len(score):
+        raise ValueError(
+            "raw_score_override must have the same length as score_override: "
+            f"got {len(raw_score)} and {len(score)}"
+        )
+    if boundary_mask_override is None:
+        boundary_mask = np.zeros(len(score), dtype=bool)
+    else:
+        boundary_mask = np.asarray(boundary_mask_override, dtype=bool).reshape(-1)
+        if len(boundary_mask) != len(score):
+            raise ValueError(
+                "boundary_mask_override must have one value per discovery sample: "
+                f"got {len(boundary_mask)} for {len(score)} scores"
+            )
     proto_dist = np.zeros_like(score) if proto_dist is None else proto_dist
     mahalanobis_score_modes = {
         "mahalanobis",
@@ -8270,6 +9779,8 @@ def run_discovery(
         )
         detail = {
             "score": score,
+            "raw_score": raw_score,
+            "boundary_mask": boundary_mask,
             "score_mode": score_mode,
             "feature_norm": np.asarray(
                 outputs.get("feature_norm", np.zeros_like(score)), dtype=float
@@ -8344,6 +9855,13 @@ def run_discovery(
         raw_cluster_features = outputs.get("projections", outputs["features"])
     elif cluster_feature in {"feature", "feature_pca"}:
         raw_cluster_features = outputs["features"]
+    elif cluster_feature in {"structure", "structure_pca"}:
+        if "structure_features" not in outputs:
+            raise ValueError(
+                "structure clustering features require a model with "
+                "structure_feature_dim > 0"
+            )
+        raw_cluster_features = outputs["structure_features"]
     elif cluster_feature in {"novel", "novel_pca"}:
         if "novel_probs" not in outputs:
             raise ValueError("novel clustering features require --novel-head-ckpt")
@@ -8389,7 +9907,15 @@ def run_discovery(
 
     add_oracle_report("cluster_all_unknown_oracle", ~known_mask)
     add_oracle_report("cluster_candidate_unknown_oracle", novel_mask & ~known_mask)
-    if cluster_mask.sum() > 1 and num_novel > 0:
+    # Auto-K is a label-free decision and must not be gated by the true novel
+    # class count.  Keep the count only for the explicit oracle diagnostic.
+    oracle_count_available = num_novel is not None and int(num_novel) > 0
+    if cluster_k == "oracle" and num_novel is not None and int(num_novel) < 0:
+        raise ValueError("num_novel must be non-negative when supplied")
+    should_cluster = cluster_mask.sum() > 1 and (
+        cluster_k != "oracle" or oracle_count_available
+    )
+    if should_cluster:
         raw_novel_features = np.asarray(raw_cluster_features[cluster_mask], dtype=np.float32)
         novel_features = (
             prepare_cluster_features(
@@ -8403,7 +9929,7 @@ def run_discovery(
         )
         novel_true = outputs["raw_labels"][cluster_mask]
         selected_cluster_k = (
-            min(num_novel, len(novel_features))
+            min(int(num_novel), len(novel_features))
             if cluster_k == "oracle"
             else None
         )
@@ -8479,6 +10005,8 @@ def run_discovery(
     )
     detail = {
         "score": score,
+        "raw_score": raw_score,
+        "boundary_mask": boundary_mask,
         "score_mode": score_mode,
         "feature_norm": np.asarray(
             outputs.get("feature_norm", np.zeros_like(score)), dtype=float
@@ -8525,7 +10053,7 @@ def run_discovery(
         "candidate_purification": purification,
         "cluster_candidate_mode": cluster_candidate_mode,
     }
-    if cluster_mask.sum() > 1 and num_novel > 0:
+    if should_cluster:
         pred_cluster = np.full(len(score), -1, dtype=np.int64)
         if selected_cluster_predictions is None:
             # Defensive fallback for an unusual short-candidate path.
