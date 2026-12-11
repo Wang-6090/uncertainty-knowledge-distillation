@@ -2844,6 +2844,16 @@ class CommandLineTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 build_data_bundle("imagefolder", root, 1, 0, 32)
 
+    def test_imagefolder_rejects_official_stanford_dogs_layout(self):
+        with tempfile.TemporaryDirectory() as root:
+            root_path = Path(root)
+            (root_path / "images" / "Images").mkdir(parents=True)
+            (root_path / "lists").mkdir()
+            (root_path / "lists" / "train_list.mat").touch()
+            (root_path / "lists" / "test_list.mat").touch()
+            with self.assertRaisesRegex(ValueError, "sealed Stanford Dogs protocol"):
+                build_data_bundle("imagefolder", root, 1, 0, 32)
+
     def test_imagefolder_maps_known_classes_by_name_and_tracks_mixed_prior(self):
         from PIL import Image
 
