@@ -1,5 +1,13 @@
 # 基于不确定性知识蒸馏的新类发现方法
 
+## 2026-12-11：Stanford Dogs runner 前置阶段暂停点
+
+本阶段未启动训练。已完成训练侧角色 loader、known/hidden pipeline batch adapter、只读 manifest preflight、CE/standard-KD/uncertainty-KD 配对 recipe validator、以及显式解封的 sealed final-evaluation view。最终评价 view 默认拒绝访问；draft manifest 即使请求解封也被拒绝，只有 frozen manifest 且 `release=True` 才可构造。recipe template 同样拒绝 non-frozen manifest，并固定 from-scratch、known-only checkpoint selection、Auto-K 与 sealed evaluation。相关 Dogs protocol/recipe/image-view/audit 测试最新为 **33 passed in 5.18s**。当前修改均保留本地、未推送；本地 `splits/stanford_dogs/` 与 `stanford_dogs_dataset/` 继续未跟踪。下次从“为 frozen manifest 增加独立 runner 的 checkpoint 选择与结果账本接口”继续，不需要重复完成现有数据隔离工作。
+
+## 2026-12-11：Stanford Dogs 配对配置约束
+
+在不训练、不加载真实图像的前提下，新增 `novel_discovery/stanford_dogs_recipe.py`，为未来 CE / standard-KD / uncertainty-KD 三臂配对实验定义不可绕过的配置约束：必须 from-scratch（`pretrained=false`）、checkpoint 只按 known accuracy 选择、最终评价 sealed、聚类必须 Auto-K、冻结 manifest digest 必填，且三臂的 seed、backbone、输入尺寸、epochs、batch size、student 初始化、teacher checkpoint 与上述协议字段一致。单元测试会拒绝任一臂预训练、open-AUROC 选择、oracle K、开放评价或共享预算不一致。与 Dogs 数据接口测试合计 **31 passed in 5.08s**；没有启动训练或读取真实图像。
+
 ## 2026-12-11：Stanford Dogs 独立 runner 训练侧接口预检
 
 在不启动训练的前提下，新增 manifest-gated Dogs 训练侧 view loader 及 pipeline batch adapter。默认拒绝 draft manifest；对本地 draft 仅通过显式开发审计开关做索引级构造，得到 known `72`、teacher-fit `5,732`、selection/calibration 各 `720`、student labeled `2,858`、hidden `7,633`，且 hidden view 无 target 属性。合成 manifest/Dogs 根目录单元测试连同既有 Dogs 测试共 **23 passed in 3.28s**。过程中发现并修复两项接口问题：hidden pool 合法地含 novel 行，约束应要求 `teacher-fit - labeled` 被 hidden 覆盖而不是要求 hidden 与 labeled 等于 known fit；真实 manifest 的 hidden pool 为 `paths_only` 而非 records，现已支持。没有加载真实图片、不读取 final-evaluation 标签、不训练、不推理；详见 [`stanford_dogs_isolated_runner_preflight_20261211.md`](docs/team_a_representation/stanford_dogs_isolated_runner_preflight_20261211.md)。

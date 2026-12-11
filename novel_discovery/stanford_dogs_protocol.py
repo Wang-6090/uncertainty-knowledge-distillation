@@ -86,6 +86,19 @@ class StanfordDogsHiddenRoleDataset(Dataset):
         return image, -1, -1, 0, int(index)
 
 
+def load_stanford_dogs_final_evaluation_view(data_root, manifest_path, *, release=False, transform=None):
+    """Return labeled final-test data only after an explicit sealed release."""
+    if not release:
+        raise ValueError("final evaluation is sealed; pass release=True only after training is frozen")
+    manifest_path = Path(manifest_path)
+    payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not str(payload.get("status", "")).lower().startswith("frozen"):
+        raise ValueError("final evaluation requires a frozen manifest")
+    final = payload.get("final_evaluation", {})
+    paths = _record_paths(final.get("paths", ()), "image")
+    return StanfordDogsImageView(data_root, split="test", label_policy="evaluation", paths=paths, transform=transform)
+
+
 def load_stanford_dogs_training_views(
     data_root: str | Path,
     manifest_path: str | Path,

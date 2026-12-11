@@ -5,12 +5,15 @@ import numpy as np
 from PIL import Image
 import pytest
 from scipy.io import savemat
+import torch
+from torch.utils.data import DataLoader
 
 from novel_discovery.data import TwoViewDataset
 from novel_discovery.stanford_dogs_protocol import (
     StanfordDogsHiddenRoleDataset,
     StanfordDogsKnownRoleDataset,
     load_stanford_dogs_training_views,
+    load_stanford_dogs_final_evaluation_view,
 )
 from scripts.inspect_stanford_dogs_training_protocol import summarize_training_protocol
 
@@ -120,3 +123,38 @@ def test_preflight_reports_only_training_side_readiness_facts(tmp_path):
     assert report["hidden_view_has_labels"] is False
     assert report["read_only_preflight"] is True
     assert report["training_started"] is False
+
+
+def test_final_evaluation_requires_explicit_release_and_frozen_manifest(tmp_path):
+    manifest_path = _dogs_root_and_manifest(tmp_path, status="draft; no training authorized")
+    payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    known = payload["candidate_split"]["known_classes"][0]
+    payload["final_evaluation"] = {"role": "sealed", "paths": [f"{known}/{known.split('-')[0]}_0001.jpg"]}
+    manifest_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="sealed"):
+        load_stanford_dogs_final_evaluation_view(tmp_path, manifest_path)
+    with pytest.raises(ValueError, match="frozen manifest"):
+        load_stanford_dogs_final_evaluation_view(tmp_path, manifest_path, release=True)
+
+    payload["status"] = "frozen; post-training release only"
+    manifest_path.write_text(json.dumps(payload), encoding="utf-8")
+    evaluation = load_stanford_dogs_final_evaluation_view(tmp_path, manifest_path, release=True)
+    assert len(evaluation) == 1
+    assert evaluation.label_policy == "evaluation"
+
+
+def test_pipeline_adapters_collate_known_and_hidden_batches_without_labels(tmp_path):
+    transform = lambda image: torch.from_numpy(np.asarray(image).copy()).permute(2, 0, 1)
+    views = load_stanford_dogs_training_views(
+        tmp_path, _dogs_root_and_manifest(tmp_path), train_transform=transform
+    )
+    known_batch = next(iter(DataLoader(StanfordDogsKnownRoleDataset(views.student_labeled), batch_size=1)))
+    assert len(known_batch) == 5
+    assert tuple(known_batch[0].shape) == (1, 3, 6, 6)
+    assert known_batch[1].tolist() == [0]
+
+    hidden_batch = next(iter(DataLoader(TwoViewDataset(StanfordDogsHiddenRoleDataset(views.student_hidden)), batch_size=2)))
+    assert len(hidden_batch) == 2
+    assert tuple(hidden_batch[0].shape) == (2, 3, 6, 6)
+    assert tuple(hidden_batch[1].shape) == (2, 3, 6, 6)
