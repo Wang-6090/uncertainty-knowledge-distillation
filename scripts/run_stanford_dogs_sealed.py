@@ -29,6 +29,16 @@ def dry_run(data_root: Path, manifest: Path, output_dir: Path, seed: int, teache
     return {"mode": "dry_run", "training_started": False, "readiness": readiness, "arms": arms, "run_identity": run_identity}
 
 
+def write_dry_run_report(report: dict, output_dir: Path) -> Path:
+    """Persist the frozen protocol before any future training begins."""
+    if report.get("training_started") is not False or report.get("mode") != "dry_run":
+        raise ValueError("only a sealed dry-run report may be persisted")
+    output_dir.mkdir(parents=True, exist_ok=False)
+    path = output_dir / "pre_registration.json"
+    path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return path
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data-root", type=Path, required=True)
