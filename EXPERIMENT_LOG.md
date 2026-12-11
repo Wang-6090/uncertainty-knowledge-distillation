@@ -10859,3 +10859,7 @@ CPF-SimGCD 的固定总类别数先验与中期材料的 Auto-K 边界不符，�
 ### 2026-12-12：Stanford Dogs manifest 更新生成器重验
 
 使用更新后的数据审计器在临时目录重生成 draft manifest，并通过新结构契约。真实数据摘要为 120 类、20,580 张图，安全 train/test 为 11,931/8,523，72/48 类划分与旧 draft 的 partition digest 一致；fit/selection/calibration/hidden 行数为 5,732/720/720/7,633。新生成器自动写入 hidden 与 final evaluation 的 `paths_only=true`；旧 draft 仅缺少后者字段，因此不能直接冻结。临时输出已清理，未覆盖 ignored 数据或旧 draft；本阶段未训练、推理或使用最终评价标签。详见 [`stanford_dogs_manifest_regeneration_audit_20261212.md`](docs/team_a_representation/stanford_dogs_manifest_regeneration_audit_20261212.md)。
+
+### 2026-12-12：Stanford Dogs dry-run 成功路径
+
+新增 synthetic frozen-manifest 集成测试，实际调用 sealed runner 的 `dry_run`，验证 recipe digest 绑定的 run identity、训练侧 readiness 和输出白名单。Dogs runner/protocol/recipe/dataset audit 专项测试 `39 passed`。报告不含 novel 类数、final evaluation 内容或绝对 manifest 路径；未训练、推理或访问真实 Dogs 图像。详见 [`stanford_dogs_dry_run_integration_audit_20261212.md`](docs/team_a_representation/stanford_dogs_dry_run_integration_audit_20261212.md)。
