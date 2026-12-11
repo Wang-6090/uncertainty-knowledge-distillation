@@ -566,6 +566,7 @@ def main() -> None:
                 "paths": report["hidden_unlabeled_train_paths"],
             },
             "final_evaluation": {
+                "paths_only": True,
                 "role": "safe_test_paths_only; labels must be joined only after protocol/checkpoint freeze",
                 "paths_sha256": report["safe_path_hashes"]["test_paths_sha256"],
                 "paths": report["safe_test_paths"],

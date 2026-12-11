@@ -39,6 +39,53 @@ def _disjoint(*roles: set[str]) -> bool:
     return True
 
 
+def _paths_only_role(payload: dict[str, Any], role: str) -> set[str]:
+    """Validate a label-free path role and return its distinct sample paths."""
+    if payload.get("paths_only") is not True:
+        raise ValueError(f"{role} must declare paths_only=true")
+    if "records" in payload:
+        raise ValueError(f"{role} must not contain labeled records")
+    prohibited = {"labels", "targets", "classes", "class_names", "novel_classes"}
+    present = prohibited & set(payload)
+    if present:
+        raise ValueError(f"{role} must not contain label metadata: {sorted(present)!r}")
+    return set(_record_paths(payload.get("paths", ()), "image"))
+
+
+def validate_training_manifest(payload: dict[str, Any]) -> None:
+    """Reject malformed training roles before building any dataset view.
+
+    This checks only path and role metadata.  It deliberately does not load
+    images or inspect final-evaluation labels.
+    """
+    roles = payload.get("known_roles", {}).get("records", {})
+    try:
+        fit = set(_record_paths(roles["train"], "image"))
+        selection = set(_record_paths(roles["selection"], "image"))
+        calibration = set(_record_paths(roles["calibration"], "image"))
+        labeled = set(_record_paths(payload["student_known_labeled"]["records"], "image"))
+        hidden = _paths_only_role(payload["unlabeled_train_pool"], "unlabeled_train_pool")
+    except (KeyError, TypeError) as error:
+        raise ValueError("manifest is missing required training role metadata") from error
+
+    if not _disjoint(fit, selection, calibration):
+        raise ValueError("teacher fit, selection, and calibration roles overlap")
+    if not labeled <= fit:
+        raise ValueError("student labeled paths must be a subset of teacher fit")
+    if hidden & (selection | calibration | labeled):
+        raise ValueError("hidden pool overlaps selection, calibration, or labeled paths")
+    if not fit - labeled <= hidden:
+        raise ValueError("hidden pool must contain every unlabeled teacher-fit path")
+
+    final = payload.get("final_evaluation")
+    if final is not None:
+        if not isinstance(final, dict):
+            raise ValueError("final_evaluation must be an object")
+        final_paths = _paths_only_role(final, "final_evaluation")
+        if final_paths & (fit | selection | calibration | labeled | hidden):
+            raise ValueError("final evaluation paths overlap a training-side role")
+
+
 @dataclass(frozen=True)
 class StanfordDogsTrainingViews:
     """Label-access-separated datasets for a frozen Stanford Dogs protocol."""
@@ -129,32 +176,16 @@ def load_stanford_dogs_training_views(
     known_roles = payload.get("known_roles")
     if not isinstance(known_roles, dict) or not isinstance(known_roles.get("records"), dict):
         raise ValueError("manifest is missing known role records")
+    validate_training_manifest(payload)
     records = known_roles["records"]
     try:
         fit_paths = _record_paths(records["train"], "image")
         selection_paths = _record_paths(records["selection"], "image")
         calibration_paths = _record_paths(records["calibration"], "image")
         labeled_paths = _record_paths(payload["student_known_labeled"]["records"], "image")
-        hidden_pool = payload["unlabeled_train_pool"]
-        if not isinstance(hidden_pool, dict):
-            raise ValueError("manifest hidden pool must be an object")
-        hidden_paths = _record_paths(
-            hidden_pool.get("records", hidden_pool.get("paths", ())), "image"
-        )
+        hidden_paths = _record_paths(payload["unlabeled_train_pool"]["paths"], "image")
     except KeyError as error:
         raise ValueError(f"manifest is missing training role {error.args[0]!r}") from error
-
-    fit, selection, calibration, labeled, hidden = map(
-        set, (fit_paths, selection_paths, calibration_paths, labeled_paths, hidden_paths)
-    )
-    if not _disjoint(fit, selection, calibration):
-        raise ValueError("teacher fit, selection, and calibration roles overlap")
-    if not labeled <= fit:
-        raise ValueError("student labeled paths must be a subset of teacher fit")
-    if hidden & (selection | calibration | labeled):
-        raise ValueError("hidden pool overlaps selection, calibration, or labeled paths")
-    if not fit - labeled <= hidden:
-        raise ValueError("hidden pool must contain every unlabeled teacher-fit path")
 
     root = Path(data_root)
     return StanfordDogsTrainingViews(

@@ -10843,3 +10843,7 @@ CPF-SimGCD 的固定总类别数先验与中期材料的 Auto-K 边界不符，�
 ### 2026-12-10：Auto-K 候选池的 novel-head 分数泄漏边界
 
 审计拒识分数到聚类候选池的数据流后发现：仅禁用 `novel/unified` head-derived 聚类特征不够，`novel_msp`、`novel_entropy`、`unified_novel_mass` 等分数会在聚类前改变候选样本；`score_mode=auto` 或自动校准在挂载外部 novel head 时也会把这些 K-shaped 分数纳入比较。新增 K-free 输入校验：Auto-K 拒绝 head-derived 分数，且不允许外部 novel head 参与 Auto-K 自动 score selection/calibration；known-only score 与普通聚类特征路径仍可用。直接 `run_discovery` API 也拒绝 head-derived score，避免 CLI 之外绕过。合成测试覆盖五类 head score，确认 auto-score 与 auto-calibration CLI 组合在数据构造前失败；另验证改变 novel raw-label identity 不会改变 Auto-K 所选 K 和预测。`tests/test_discovery_label_isolation.py` `23 passed`，Auto-K 三文件聚焦 suite `30 passed`（1 条既有 sklearn warning），完整 `tests/test_core_behaviors.py` `338 passed`（1 条既有 tensor-scalar warning），编译和 `git diff --check` 通过。未训练、未读取真实图像/标签、未提交或推送。
+
+### 2026-12-11：Stanford Dogs manifest 路径角色契约
+
+为把外部验证的标签隔离从生成脚本假设收紧为加载入口契约，新增 training manifest 结构校验：hidden pool 必须显式 `paths_only=true`、仅含路径且不含显式标签元数据；final evaluation 若存在也必须 paths-only，且不得与任一训练侧角色重叠。同步更新 manifest 生成器，使未来生成的 final evaluation 写入该声明。协议、runner、recipe、数据审计专项测试共 `36 passed`。只读校验本地 `draft_20261209_manifest.json` 时，因其属于旧格式且 final evaluation 缺少 `paths_only=true` 被预期拒绝；故该 draft 不能直接冻结，须在许可与方案边界确认后用更新生成器重建。未读取 Dogs 图像、未训练/推理、未改写 draft、未推送。详见 [`stanford_dogs_manifest_contract_audit_20261211.md`](docs/team_a_representation/stanford_dogs_manifest_contract_audit_20261211.md)。

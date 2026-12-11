@@ -46,7 +46,7 @@ def _dogs_root_and_manifest(root: Path, *, status: str = "frozen; test only") ->
             "calibration": [{"image": paths[known][3]}],
         }},
         "student_known_labeled": {"records": [{"image": paths[known][0], "known_target": 0}]},
-        "unlabeled_train_pool": {"records": [{"image": paths[known][1]}, {"image": paths[novel][0]}]},
+        "unlabeled_train_pool": {"paths_only": True, "paths": [paths[known][1], paths[novel][0]]},
     }
     manifest_path = root / "manifest.json"
     manifest_path.write_text(json.dumps(payload), encoding="utf-8")
@@ -76,13 +76,6 @@ def test_draft_manifest_is_rejected_by_default(tmp_path):
 def test_path_only_hidden_pool_is_supported_without_targets(tmp_path):
     manifest_path = _dogs_root_and_manifest(tmp_path)
     payload = json.loads(manifest_path.read_text(encoding="utf-8"))
-    hidden_records = payload["unlabeled_train_pool"].pop("records")
-    payload["unlabeled_train_pool"] = {
-        "paths_only": True,
-        "paths": [record["image"] for record in hidden_records],
-    }
-    manifest_path.write_text(json.dumps(payload), encoding="utf-8")
-
     views = load_stanford_dogs_training_views(tmp_path, manifest_path)
     assert len(views.student_hidden) == 2
     assert not hasattr(views.student_hidden, "targets")
@@ -91,9 +84,18 @@ def test_path_only_hidden_pool_is_supported_without_targets(tmp_path):
 def test_hidden_overlap_is_rejected(tmp_path):
     manifest_path = _dogs_root_and_manifest(tmp_path)
     payload = json.loads(manifest_path.read_text(encoding="utf-8"))
-    payload["unlabeled_train_pool"]["records"][0] = payload["student_known_labeled"]["records"][0]
+    payload["unlabeled_train_pool"]["paths"][0] = payload["student_known_labeled"]["records"][0]["image"]
     manifest_path.write_text(json.dumps(payload), encoding="utf-8")
     with pytest.raises(ValueError, match="hidden pool overlaps"):
+        load_stanford_dogs_training_views(tmp_path, manifest_path)
+
+
+def test_hidden_role_rejects_explicit_label_metadata(tmp_path):
+    manifest_path = _dogs_root_and_manifest(tmp_path)
+    payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    payload["unlabeled_train_pool"]["labels"] = [0, 1]
+    manifest_path.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError, match="label metadata"):
         load_stanford_dogs_training_views(tmp_path, manifest_path)
 
 
@@ -142,6 +144,20 @@ def test_final_evaluation_requires_explicit_release_and_frozen_manifest(tmp_path
     evaluation = load_stanford_dogs_final_evaluation_view(tmp_path, manifest_path, release=True)
     assert len(evaluation) == 1
     assert evaluation.label_policy == "evaluation"
+
+
+def test_final_evaluation_metadata_must_be_paths_only(tmp_path):
+    manifest_path = _dogs_root_and_manifest(tmp_path)
+    payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    known = payload["candidate_split"]["known_classes"][0]
+    payload["final_evaluation"] = {
+        "paths_only": True,
+        "paths": [f"{known}/{known.split('-')[0]}_0001.jpg"],
+        "labels": [0],
+    }
+    manifest_path.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError, match="final_evaluation must not contain label metadata"):
+        load_stanford_dogs_training_views(tmp_path, manifest_path)
 
 
 def test_pipeline_adapters_collate_known_and_hidden_batches_without_labels(tmp_path):
