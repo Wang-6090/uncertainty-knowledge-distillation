@@ -10855,3 +10855,7 @@ CPF-SimGCD 的固定总类别数先验与中期材料的 Auto-K 边界不符，�
 ### 2026-12-12：Stanford Dogs final evaluation 入口边界
 
 复核训练侧 runner 与最终评价 loader 的调用链，发现 final loader 独立调用时原先未复用 paths-only 与角色互斥校验；已补齐该校验。现在 final evaluation 必须由 frozen manifest、显式 `release=True`、paths-only 元数据和与所有训练角色互斥的路径共同满足。Dogs protocol/recipe/runner 专项测试 `25 passed`；核心行为测试 `339 passed`。本阶段只使用合成 fixture 和静态代码搜索，未读取真实 Dogs 图像、未训练/推理、未推送。详见 [`stanford_dogs_final_evaluation_boundary_audit_20261212.md`](docs/team_a_representation/stanford_dogs_final_evaluation_boundary_audit_20261212.md)。
+
+### 2026-12-12：Stanford Dogs manifest 更新生成器重验
+
+使用更新后的数据审计器在临时目录重生成 draft manifest，并通过新结构契约。真实数据摘要为 120 类、20,580 张图，安全 train/test 为 11,931/8,523，72/48 类划分与旧 draft 的 partition digest 一致；fit/selection/calibration/hidden 行数为 5,732/720/720/7,633。新生成器自动写入 hidden 与 final evaluation 的 `paths_only=true`；旧 draft 仅缺少后者字段，因此不能直接冻结。临时输出已清理，未覆盖 ignored 数据或旧 draft；本阶段未训练、推理或使用最终评价标签。详见 [`stanford_dogs_manifest_regeneration_audit_20261212.md`](docs/team_a_representation/stanford_dogs_manifest_regeneration_audit_20261212.md)。
