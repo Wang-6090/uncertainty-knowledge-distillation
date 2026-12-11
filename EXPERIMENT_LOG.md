@@ -1,5 +1,9 @@
 # 基于不确定性知识蒸馏的新类发现方法
 
+## 2026-12-11：Stanford Dogs 标签隔离组件回归核验
+
+为判断外部验证准备工作是否有可复用工程基础，只运行已有的单元测试，不读取真实 Dogs 图像、标签或 draft manifest，不训练也不改数据。系统 Python 直接运行 pytest 时因仓库根路径未加入 `sys.path` 而在 collection 阶段报 `ModuleNotFoundError`；以 `PYTHONPATH=.` 重新执行 `python -m pytest -q tests/test_stanford_dogs_dataset_audit.py tests/test_stanford_dogs_image_view.py` 后 **18 passed in 12.49s**。通过项覆盖角色 manifest 的重叠/泄漏拒绝、hidden/known_train/evaluation 三种标签访问策略、以及显式路径视图限制。这确认 `scripts/audit_stanford_dogs_dataset.py` 和 `novel_discovery/stanford_dogs.py` 的既有隔离契约仍可用；并不表示 CIFAR 专用 `train.py` 已能安全运行 Dogs，也不解决许可证、类别划分冻结、from-scratch teacher 或 sealed final evaluation 条件。
+
 ## 2026-12-11：外部数据准入与角色可用性盘点
 
 随后仅对 CUB ignored 归档做格式/完整性检查：文件头为 gzip，但 `tar -tzf` 只输出 32 个成员名后因输入截断退出（需要更多 100,864 bytes 时文件已 EOF）；片段 MD5 `e1ea9d2c7258c08d6ee489cdffe0f79b` 不等于官方完整包 MD5。没有解包。若续传，须验证官方对象 Range 响应从当前偏移 1,613,408 开始且状态 206；完成后再核对官方 MD5 和长度。尚未重测传输速率，旧记录约 14–15 KB/s，故不立即重启长时间下载。
