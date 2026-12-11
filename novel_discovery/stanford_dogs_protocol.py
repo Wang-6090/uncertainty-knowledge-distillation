@@ -141,8 +141,9 @@ def load_stanford_dogs_final_evaluation_view(data_root, manifest_path, *, releas
     payload = json.loads(manifest_path.read_text(encoding="utf-8"))
     if not str(payload.get("status", "")).lower().startswith("frozen"):
         raise ValueError("final evaluation requires a frozen manifest")
+    validate_training_manifest(payload)
     final = payload.get("final_evaluation", {})
-    paths = _record_paths(final.get("paths", ()), "image")
+    paths = sorted(_paths_only_role(final, "final_evaluation"))
     return StanfordDogsImageView(data_root, split="test", label_policy="evaluation", paths=paths, transform=transform)
 
 

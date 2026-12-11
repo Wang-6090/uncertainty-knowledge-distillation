@@ -132,7 +132,12 @@ def test_final_evaluation_requires_explicit_release_and_frozen_manifest(tmp_path
     manifest_path = _dogs_root_and_manifest(tmp_path, status="draft; no training authorized")
     payload = json.loads(manifest_path.read_text(encoding="utf-8"))
     known = payload["candidate_split"]["known_classes"][0]
-    payload["final_evaluation"] = {"role": "sealed", "paths": [f"{known}/{known.split('-')[0]}_0001.jpg"]}
+    novel = next(name for name in [f"n0000000{index}-breed{index}" for index in range(120)] if name != known)
+    payload["final_evaluation"] = {
+        "paths_only": True,
+        "role": "sealed",
+        "paths": [f"{novel}/{novel.split('-')[0]}_0002.jpg"],
+    }
     manifest_path.write_text(json.dumps(payload), encoding="utf-8")
 
     with pytest.raises(ValueError, match="sealed"):
@@ -159,6 +164,19 @@ def test_final_evaluation_metadata_must_be_paths_only(tmp_path):
     manifest_path.write_text(json.dumps(payload), encoding="utf-8")
     with pytest.raises(ValueError, match="final_evaluation must not contain label metadata"):
         load_stanford_dogs_training_views(tmp_path, manifest_path)
+
+
+def test_final_evaluation_loader_enforces_paths_only_independently(tmp_path):
+    manifest_path = _dogs_root_and_manifest(tmp_path)
+    payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    known = payload["candidate_split"]["known_classes"][0]
+    payload["status"] = "frozen; post-training release only"
+    payload["final_evaluation"] = {
+        "paths": [f"{known}/{known.split('-')[0]}_0001.jpg"],
+    }
+    manifest_path.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError, match="must declare paths_only=true"):
+        load_stanford_dogs_final_evaluation_view(tmp_path, manifest_path, release=True)
 
 
 def test_pipeline_adapters_collate_known_and_hidden_batches_without_labels(tmp_path):

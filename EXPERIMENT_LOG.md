@@ -10851,3 +10851,7 @@ CPF-SimGCD 的固定总类别数先验与中期材料的 Auto-K 边界不符，�
 ### 2026-12-11：Stanford Dogs sealed runner 输出白名单
 
 审计 future dry-run/pre-registration 的输出面，移除预检结果中的绝对 manifest 路径；持久化报告现只接受严格五字段结构和训练侧 readiness 白名单。任何 `novel_classes` 等未声明字段会被拒绝，recipe 也拒绝未声明参数，确保三臂仍是 from-scratch、known-only checkpoint selection、Auto-K、sealed evaluation 的配对设计。专项 suite `37 passed`。未读真实 Dogs 图像、未访问最终评价、未训练/推理或推送。详见 [`stanford_dogs_runner_output_audit_20261211.md`](docs/team_a_representation/stanford_dogs_runner_output_audit_20261211.md)。
+
+### 2026-12-12：Stanford Dogs final evaluation 入口边界
+
+复核训练侧 runner 与最终评价 loader 的调用链，发现 final loader 独立调用时原先未复用 paths-only 与角色互斥校验；已补齐该校验。现在 final evaluation 必须由 frozen manifest、显式 `release=True`、paths-only 元数据和与所有训练角色互斥的路径共同满足。Dogs protocol/recipe/runner 专项测试 `25 passed`；核心行为测试 `339 passed`。本阶段只使用合成 fixture 和静态代码搜索，未读取真实 Dogs 图像、未训练/推理、未推送。详见 [`stanford_dogs_final_evaluation_boundary_audit_20261212.md`](docs/team_a_representation/stanford_dogs_final_evaluation_boundary_audit_20261212.md)。
