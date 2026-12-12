@@ -10867,3 +10867,7 @@ CPF-SimGCD 的固定总类别数先验与中期材料的 Auto-K 边界不符，�
 ### 2026-12-12：CIFAR-100 主线与 Dogs 外部验证选择理由
 
 澄清数据方向：CIFAR-100 仍是开题/中期的主实验平台，适合方法开发和内部对照；其限制在于本项目历史实验反复复用同一图像来源，跨 seed 类别划分的 known 类重叠约 53%–70%，测试语料也被用于方法筛选/评价，故不能把这些结果当作图像级独立确认性重复。Dogs 是 CUB 官方包难以获取后的细粒度外部验证候选，非主线替换，也不意味着使用 ImageNet 预训练权重。Stanford 页面确认 Dogs 来自 ImageNet 且官方基线采用 bbox；Stanford 官方页面/README 未查到明确图片使用许可，ImageNet 条款端点仍因 TLS EOF/502 无法核验。维持候选状态，待授权、整图协议确认和 manifest 冻结后才考虑训练。详见 [`external_validation_rationale_cifar_dogs_20261212.md`](docs/team_a_representation/external_validation_rationale_cifar_dogs_20261212.md)。
+
+### 2026-12-12：Oxford-IIIT Pet 外部候选快速复核
+
+为比较是否有比 Stanford Dogs 条款更清楚的细粒度替代源，核对 Oxford-IIIT Pet 官方页及归档端点。官方页列出 37 类、约 200 张/类、品种/头部 ROI/trimap 标注，并声明数据集按 CC BY-SA 4.0 提供研究/商业下载，同时说明原始图像版权归图片所有者；images/annotations 官方端点 HEAD 返回 `791,918,971` 与 `19,173,078` bytes。它未被官方页描述为 ImageNet 子集，但不能据此证明无 ImageNet 重复。与 Dogs 相比，Oxford 类别更少且混合猫/狗，需 species-stratified 类划分以避免聚类只按物种分开；Dogs 则类别更多、全是犬种，但官方图片许可仍不清楚。暂不替换 Dogs 或下载；记录为条件性备选。只做网页/HEAD 核验，没有下载、建 split、训练或推理。详见 [`stanford_dogs_vs_oxford_pets_candidate_review_20261212.md`](docs/team_a_representation/stanford_dogs_vs_oxford_pets_candidate_review_20261212.md)。
