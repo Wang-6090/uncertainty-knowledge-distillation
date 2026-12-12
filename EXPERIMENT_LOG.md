@@ -10966,3 +10966,8 @@ pilot-B 只将 teacher 预算改为 30 epochs；数据 manifest、72/48 split、
 保留的有效结论来自其 CIFAR-100 Team-B formal report：三 seed 下 `scratch_cnn` 与 `shared_backbone` 拒识器没有稳定优势（AUROC `0.5370 ± 0.0061` vs `0.5324 ± 0.0144`，候选池未知召回 `0.0467 ± 0.0008` vs `0.0439 ± 0.0015`）；主要瓶颈是已知/未知风险分数重叠和未知漏检，而不是候选池内聚类器。报告还区分了“阈值数值稳定”和“阈值附近样本成员稳定”，后者跨 seed 约 13% 翻转。未知标签只用于事后报告，未用于训练、阈值校准、候选选择或 Auto-K。
 
 新建 [`docs/team_bc_branch_review/lky_formal_rejection_extract_20261212.md`](docs/team_bc_branch_review/lky_formal_rejection_extract_20261212.md) 记录来源、可复用原则、当前分支对应工具和明确不移植的文件。当前分支已有阈值 bootstrap、候选池污染审计、label-free frozen-pool schema 和 Auto-K 稳定性诊断，因此本轮不重复移植代码、不改变 Dogs Pilot-A/B 协议、不启动 student 训练。
+### 2026-12-13：确定 Pilot-B 后续只读审计阶段
+
+Pilot-B teacher gate 失败后，下一步不启动 student，也不回改 12/30 epoch 协议。根据其逐 epoch 记录，先审计 accuracy 选点与概率质量的关系：重算 known-only accuracy/NLL/ECE，比较 accuracy 最优、NLL 最优及预先冻结 accuracy 约束下的候选 epoch；若存在独立 calibration role，再做 known-only temperature scaling 诊断，否则只做描述性固定温度分析。审计禁止访问 novel/final 标签，不使用候选池、Auto-K 或聚类结果选点。
+
+任务单见 [`docs/team_a_representation/stanford_dogs_teacher_selection_calibration_audit_20261213.md`](docs/team_a_representation/stanford_dogs_teacher_selection_calibration_audit_20261213.md)。该审计只用于决定是否值得注册新的 teacher 选模/校准 protocol，不改变 Pilot-A/B gate，也不授权 student 或 sealed evaluation。
