@@ -1734,6 +1734,15 @@ def build_parser():
         default=4,
         help="Number of stochastic teacher passes for MC uncertainty KD.",
     )
+    p.add_argument(
+        "--kd-logits-source",
+        choices=["source", "deterministic", "mc_mean"],
+        default="source",
+        help=(
+            "KD target logits source. Keep 'source' for historical behavior; "
+            "use 'deterministic' to compare uncertainty weights on identical logits."
+        ),
+    )
     p.add_argument("--uncertainty-weight-min", type=float, default=None)
     p.add_argument("--uncertainty-weight-max", type=float, default=None)
     p.add_argument(
@@ -5635,6 +5644,7 @@ def fit_student(args):
             kd_mode=args.kd_mode,
             kd_uncertainty_source=args.kd_uncertainty_source,
             kd_mc_samples=args.kd_mc_samples,
+            kd_logits_source=args.kd_logits_source,
             uncertainty_weight_mode=args.uncertainty_weight_mode,
             uncertainty_weight_min=args.uncertainty_weight_min,
             uncertainty_weight_max=args.uncertainty_weight_max,

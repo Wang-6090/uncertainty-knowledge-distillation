@@ -1851,6 +1851,7 @@ def teacher_kd_uncertainty(
     images: torch.Tensor,
     source: str = "head",
     mc_samples: int = 4,
+    logits_source: str = "source",
 ):
     """Return teacher outputs and the uncertainty used by KD.
 
@@ -1864,23 +1865,42 @@ def teacher_kd_uncertainty(
         raise ValueError(
             "source must be 'head', 'mc_epistemic', or 'mc_predictive_entropy'"
         )
-    if source != "head" and int(mc_samples) < 2:
+    if (source != "head" or logits_source == "mc_mean") and int(mc_samples) < 2:
         raise ValueError("mc_samples must be at least 2 for MC uncertainty")
+    if logits_source not in {"source", "deterministic", "mc_mean"}:
+        raise ValueError(
+            "logits_source must be 'source', 'deterministic', or 'mc_mean'"
+        )
     outputs = teacher(images)
     logits = outputs["logits"]
     uncertainty = outputs["uncertainty"]
-    if source == "head":
+    needs_mc = source != "head" or logits_source == "mc_mean"
+    if not needs_mc:
         return outputs, logits, uncertainty
-    mc = teacher.mc_predict(images, mc_samples=int(mc_samples))
-    logits = mc["mean_logits"]
-    normalizer = max(float(outputs["logits"].size(-1)), 2.0)
-    if source == "mc_epistemic":
-        uncertainty = mc["epistemic"]
-    else:
-        uncertainty = mc["predictive_entropy"]
-    uncertainty = (
-        uncertainty / outputs["logits"].new_tensor(normalizer).log()
-    ).clamp(0.0, 1.0)
+    # MC dropout is an estimator here, not an extra source of randomness for
+    # the student optimizer/data pipeline. Restore CPU and relevant CUDA RNGs.
+    devices = []
+    if images.is_cuda:
+        device_index = (
+            images.device.index
+            if images.device.index is not None
+            else torch.cuda.current_device()
+        )
+        devices = [device_index]
+    with torch.random.fork_rng(devices=devices):
+        mc = teacher.mc_predict(images, mc_samples=int(mc_samples))
+    if logits_source == "mc_mean" or (logits_source == "source" and source != "head"):
+        logits = mc["mean_logits"]
+    if source != "head":
+        normalizer = max(float(outputs["logits"].size(-1)), 2.0)
+        uncertainty = (
+            mc["epistemic"]
+            if source == "mc_epistemic"
+            else mc["predictive_entropy"]
+        )
+        uncertainty = (
+            uncertainty / outputs["logits"].new_tensor(normalizer).log()
+        ).clamp(0.0, 1.0)
     return outputs, logits, uncertainty
 
 
@@ -1968,6 +1988,7 @@ def train_one_epoch_student(
     kd_mode: str = "uncertainty",
     kd_uncertainty_source: str = "head",
     kd_mc_samples: int = 4,
+    kd_logits_source: str = "source",
     uncertainty_weight_mode: str = "raw",
     uncertainty_weight_min: float | None = None,
     uncertainty_weight_max: float | None = None,
@@ -2184,6 +2205,10 @@ def train_one_epoch_student(
         )
     if kd_uncertainty_source != "head" and int(kd_mc_samples) < 2:
         raise ValueError("kd_mc_samples must be at least 2 for MC uncertainty")
+    if kd_logits_source not in {"source", "deterministic", "mc_mean"}:
+        raise ValueError("kd_logits_source must be source, deterministic, or mc_mean")
+    if kd_logits_source == "mc_mean" and int(kd_mc_samples) < 2:
+        raise ValueError("kd_mc_samples must be at least 2 for MC-mean KD logits")
     student.train()
     if freeze_bn_stats:
         freeze_batchnorm_stats(student)
@@ -2381,6 +2406,7 @@ def train_one_epoch_student(
                 images,
                 source=kd_uncertainty_source,
                 mc_samples=kd_mc_samples,
+                logits_source=kd_logits_source,
             )
         if kd_mode == "quality_aware":
             diagnostic_kd_weights = teacher_quality_weights(

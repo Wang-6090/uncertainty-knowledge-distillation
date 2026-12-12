@@ -1,9 +1,20 @@
 import json
 from pathlib import Path
 import pytest
+import torch
 from scipy.io import savemat
 from scripts.run_stanford_dogs_sealed import dry_run
-from novel_discovery.stanford_dogs_recipe import build_paired_recipe_template
+from scripts.train_stanford_dogs import (
+    RepeatToLength,
+    _known_metrics,
+    teacher_quality_gate,
+    validate_teacher_checkpoint,
+)
+from novel_discovery.stanford_dogs_recipe import (
+    DISCOVERY_EVALUATION_RECIPE,
+    build_paired_recipe_template,
+    paired_recipe_diff_summary,
+)
 from novel_discovery.stanford_dogs import STANFORD_DOGS_INPUT_PROTOCOL
 
 
@@ -11,17 +22,55 @@ def _sealed_report():
     arms = {
         name: {
             "manifest_sha256": "a" * 64, "seed": 1, "backbone": "resnet18", "image_size": 224,
-            "epochs": 20, "batch_size": 16, "student_init_seed": 1,
+            "epochs": 20, "batch_size": 32, "student_init_seed": 1,
             "teacher_checkpoint": "teacher.pt", "checkpoint_selection": "known_acc",
             "pretrained": False, "cluster_k": "auto", "evaluation_access": "sealed",
             "input_protocol": dict(STANFORD_DOGS_INPUT_PROTOCOL),
+            "temperature": 2.0, "uncertainty_weight_mode": "mean_normalized",
+            "kd_logits_source": "deterministic", "kd_mc_samples": 4,
+            "optimizer": "AdamW", "learning_rate": 1e-3, "weight_decay": 1e-4,
+            "encoder_lr_scale": 1.0, "freeze_bn_stats": False,
+            "dropout": 0.2, "proj_dim": 128, "num_workers": 0,
+            "lr_schedule": "none",
+            "discovery_evaluation": dict(DISCOVERY_EVALUATION_RECIPE),
+            "student_objective": {
+                "profile": "strict_known_ce_kd", "alpha_unc": 0.0,
+                "supervised_role": "student_known_labeled",
+                "unlabeled_role": "unlabeled_train_pool",
+                "alpha_supcon": 0.0, "alpha_proto": 0.0,
+                "discovery_pool_training": True,
+                "unlabeled_role_use": "student_known_labeled_plus_unlabeled_train_pool",
+                "hidden_pool_use": "unlabeled_two_view_representation_learning",
+                "alpha_discovery": 0.1, "discovery_loss": "nt_xent",
+                "discovery_temperature": 0.2, "joint_objectives": "disabled",
+                "other_auxiliaries": "disabled",
+            },
+            "teacher_recipe": {
+                "fit_role": "teacher_fit", "backbone": "resnet34",
+                "pretrained": False, "image_size": 224,
+                "batch_size": 32, "epochs": 12, "optimizer": "AdamW",
+                "learning_rate": 1e-3, "weight_decay": 1e-4, "alpha_unc": 0.1,
+                "dropout": 0.2, "proj_dim": 128, "lr_schedule": "none",
+                "objective_profile": "known_ce_plus_confidence_uncertainty",
+                "uncertainty_target_mode": "confidence",
+                "checkpoint_selection": "known_acc",
+                "input_protocol": dict(STANFORD_DOGS_INPUT_PROTOCOL),
+                "other_auxiliaries": "disabled",
+            },
             "alpha_kd": alpha, "kd_mode": mode,
+            "kd_uncertainty_source": source,
         }
-        for name, alpha, mode in (("ce", 0.0, "off"), ("standard_kd", 1.0, "standard"), ("uncertainty_kd", 1.0, "uncertainty"))
+        for name, alpha, mode, source in (
+            ("ce", 0.0, "off", "head"),
+            ("standard_kd", 1.0, "standard", "head"),
+            ("head_uncertainty_kd", 1.0, "uncertainty", "head"),
+            ("mc_epistemic_kd", 1.0, "uncertainty", "mc_epistemic"),
+        )
     }
     return {
         "mode": "dry_run", "training_started": False, "run_identity": "dogs-a-b",
         "arms": arms,
+        "comparison": paired_recipe_diff_summary(arms),
         "readiness": {
             "manifest_sha256": "a" * 64, "known_classes": 1, "teacher_fit_rows": 2,
             "selection_rows": 1, "calibration_rows": 1, "student_labeled_rows": 1,
@@ -94,6 +143,80 @@ def test_dry_run_report_rejects_unsealed_metadata_and_writes_valid_report(tmp_pa
     assert json.loads(path.read_text(encoding="utf-8"))["run_identity"] == "dogs-a-b"
 
 
+def test_dry_run_report_rejects_a_tampered_arm_difference_summary(tmp_path):
+    from scripts.run_stanford_dogs_sealed import write_dry_run_report
+    report = _sealed_report()
+    report["comparison"]["varying_fields"] = ["kd_uncertainty_source"]
+    with pytest.raises(ValueError, match="does not match"):
+        write_dry_run_report(report, tmp_path / "tampered")
+
+
+def test_repeat_to_length_exposes_full_two_view_epoch_with_stable_known_targets():
+    source = [("a", 0), ("b", 1), ("c", 2)]
+    repeated = RepeatToLength(source, 8)
+    assert len(repeated) == 8
+    assert [repeated[index] for index in range(8)] == [
+        source[index % len(source)] for index in range(8)
+    ]
+
+
+def test_teacher_quality_gate_requires_accuracy_nll_and_full_known_coverage():
+    passing = {
+        "known_acc": 0.25, "known_nll": 3.0,
+        "selection_classes_covered": 72,
+    }
+    assert teacher_quality_gate(passing, 72)["passed"] is True
+    assert teacher_quality_gate(
+        {**passing, "known_acc": 0.19}, 72
+    )["passed"] is False
+    assert teacher_quality_gate(
+        {**passing, "known_nll": 5.0}, 72
+    )["passed"] is False
+    assert teacher_quality_gate(
+        {**passing, "selection_classes_covered": 71}, 72
+    )["passed"] is False
+
+
+def test_known_metrics_reports_selection_only_ece_and_class_coverage():
+    class FixedModel(torch.nn.Module):
+        def forward(self, images):
+            return {"logits": images}
+
+    logits = torch.tensor([[2.0, 0.0], [0.0, 2.0]])
+    labels = torch.tensor([0, 0])
+    loader = [(logits, labels, labels, torch.ones_like(labels), torch.arange(2))]
+    metrics = _known_metrics(FixedModel(), loader, torch.device("cpu"), 2)
+    assert metrics["known_ece_15"] > 0.0
+    assert metrics["selection_classes_covered"] == 1
+    assert metrics["known_rows"] == 2
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("manifest_sha256", "bad", "manifest digest"),
+        ("seed", 9, "seed"),
+        ("teacher_gate", {"passed": False}, "quality gate"),
+        ("known_classes", ["wrong"], "known classes"),
+    ],
+)
+def test_student_rejects_mismatched_or_failed_teacher(field, value, message):
+    checkpoint = {
+        "manifest_sha256": "a" * 64,
+        "seed": 7,
+        "teacher_gate": {"passed": True},
+        "known_classes": ["breed-a", "breed-b"],
+    }
+    checkpoint[field] = value
+    with pytest.raises(ValueError, match=message):
+        validate_teacher_checkpoint(
+            checkpoint,
+            manifest_sha256="a" * 64,
+            seed=7,
+            known_classes=["breed-a", "breed-b"],
+        )
+
+
 def test_successful_dry_run_exposes_only_training_side_metadata(tmp_path):
     manifest = _make_frozen_runner_fixture(tmp_path)
     arms = build_paired_recipe_template(manifest, seed=7, teacher_checkpoint="teacher.pt")
@@ -111,3 +234,9 @@ def test_successful_dry_run_exposes_only_training_side_metadata(tmp_path):
     }
     assert "novel_classes" not in report
     assert "final_evaluation" not in report
+    assert report["comparison"]["varying_fields"] == [
+        "alpha_kd", "kd_mode", "kd_uncertainty_source"
+    ]
+    assert set(report["comparison"]["treatments"]) == {
+        "ce", "standard_kd", "head_uncertainty_kd", "mc_epistemic_kd"
+    }

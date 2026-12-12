@@ -14,11 +14,13 @@ Dogs 图片来源与 ImageNet 相关，因此预定各臂均从随机初始化�
 
 这些行数支持搭建 CE、standard-KD、uncertainty-KD 三臂配对实验，但不自动证明 checkpoint selection 稳定或方法有足够检验力。Selection/calibration 每类 10 张是当前分层预算；必须按 known-only 规则报告其不确定性，不能看 novel/test 结果调节模型。
 
-## 尚待决定的方法内容
+## 不确定性来源的比较设计修订（2026-12-12）
 
 uncertainty-KD recipe 目前必须显式选择不确定性来源。项目代码默认使用 learned teacher uncertainty head；历史四组 known teacher-error 配对中，该 head 的 AUROC 均低于 max-softmax error 基线（差 `−0.0256` 至 `−0.0686`），只构成内部停线证据，不是独立 Dogs 结果。另两种可选来源是 MC epistemic 与 MC predictive entropy；虽已实现，但 MC-KD 的既有下游结果未支持继续搜索，且尚无合格的独立 source 资格证据。不能在 recipe 中留下默认值，让运行时悄悄决定 treatment。
 
-因此目前可以冻结整图输入和角色规则，但**不能冻结完整训练 recipe**，除非明确选择要外部验证的 uncertainty source。若目的在于复核目前项目实际默认方法，head 是最忠实的对照，但需正视历史弱信号；若选择 MC source，则是在换不确定性方法，不能再把结果称为对当前默认 uncertainty-KD 的直接复现。
+现在不必在 head 与 MC 之间提前二选一：采用 CE、standard-KD、head-weighted KD、MC-epistemic-weighted KD 四臂，同一教师确定性 logits 作为所有 KD 目标，head/MC 只改变逐样本权重信号。这样 head vs standard 检验现有默认信号的增量，MC vs standard 检验替代估计器的增量，MC vs head 则是估计器消融。为避免权重整体尺度混入，受控比较两种 uncertainty 权重都用 mean-normalized `exp(-u)`；这与历史 raw-weight 配方不同，历史数据仍单独解释。MC 次数固定为现有默认 4，不搜索。
+
+这个设计解决了 source 与 KD soft target 同时变化的归因混杂，但尚不构成训练许可或完整 Dogs recipe。Dog manifest 仍为 draft，许可条款仍待独立核实，teacher 训练配方/质量门、student 全部共享损失参数、smoke-run 及 sealed 结果账本仍需冻结。合同详见 [`uncertainty_source_matched_kd_contract_20261212.md`](uncertainty_source_matched_kd_contract_20261212.md)。
 
 ## 训练前仍需闭合的检查
 

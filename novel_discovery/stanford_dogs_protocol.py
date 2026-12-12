@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from PIL import Image
-from torch.utils.data import Dataset
+from torch.utils.data import ConcatDataset, Dataset
 
 from .stanford_dogs import StanfordDogsImageView
 
@@ -131,6 +131,27 @@ class StanfordDogsHiddenRoleDataset(Dataset):
         image = self.view[index]
         # -1 is a sentinel, never a dataset-derived novel label.
         return image, -1, -1, 0, int(index)
+
+
+def build_stanford_dogs_unlabeled_two_view_dataset(
+    views: StanfordDogsTrainingViews,
+) -> Dataset:
+    """Combine labeled-known and hidden images for a label-free two-view loss.
+
+    The returned `TwoViewDataset` emits only `(view_a, view_b)`. It discards
+    the known target as well as the hidden sentinel before the training loss,
+    so this view is suitable only for label-free representation objectives.
+    The ordinary labeled student loader must use `student_labeled` separately.
+    """
+    from .data import TwoViewDataset
+
+    role_union = ConcatDataset(
+        [
+            StanfordDogsKnownRoleDataset(views.student_labeled),
+            StanfordDogsHiddenRoleDataset(views.student_hidden),
+        ]
+    )
+    return TwoViewDataset(role_union)
 
 
 def load_stanford_dogs_final_evaluation_view(data_root, manifest_path, *, release=False, transform=None):

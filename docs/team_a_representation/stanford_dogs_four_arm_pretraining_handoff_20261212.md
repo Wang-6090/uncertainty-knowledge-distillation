@@ -1,0 +1,63 @@
+# Stanford Dogs 四臂实验训练前交接单（2026-12-12）
+
+## 目的
+
+在 Stanford Dogs 本地候选数据上验证“不确定性加权蒸馏是否改善新类发现”，并把 head 与 MC epistemic 权重来源放进同一可解释对照。该任务沿用开题/中期的 GCD 边界：已标注 known 监督 + 无标签训练池表征学习 + Auto-K discovery。未知类别真实标签只用于最后一次 sealed 评价。
+
+## 四臂与唯一区别
+
+| arm | known CE | standard logits KD | uncertainty weighting | unlabeled two-view NT-Xent |
+|---|---:|---:|---|---:|
+| CE | 开 | 关 | 关 | 开 |
+| standard-KD | 开 | 开 | 关 | 开 |
+| head uncertainty-KD | 开 | 开 | learned teacher head | 开 |
+| MC epistemic-KD | 开 | 开 | 4-pass MC epistemic | 开 |
+
+所有 KD 使用同一冻结 teacher 的确定性 logits、温度 2、相同 `alpha_kd=1`；两种 uncertainty 权重均为 mean-normalized `exp(-u)`。四臂共享 split、teacher checkpoint、seed-specific student initialization、训练预算、优化器和输入变换。MC 的随机数流与学生训练 RNG 隔离。除了 `alpha_kd`、`kd_mode`、`kd_uncertainty_source`，配置差异必须为空；dry-run 保存完整配置、共享配置 hash 和 treatment 表。
+
+## 候选训练配置（交给执行人前需通过 dry-run）
+
+- Teacher：ResNet-34，随机初始化，224 整图输入；仅 `teacher_fit` role；AdamW，lr `1e-3`，weight decay `1e-4`，batch 32，12 epochs；known CE + confidence uncertainty alignment（`alpha_unc=0.1`）；selection 仅用独立 known selection accuracy。Selection 720 行；calibration role 不参加训练或选模。
+- Student：ResNet-18，随机初始化；known `student_known_labeled` role 上 CE/KD；`unlabeled_train_pool` 上无标签双视图 NT-Xent（`alpha_discovery=0.1`、temperature `0.2`）；AdamW，lr `1e-3`，weight decay `1e-4`，batch 32，20 epochs。关闭 rejection head/损失、SupCon、prototype、joint discovery 家族、候选筛选及其他 auxiliary，保持对照单因素。由于底层训练函数存在非零 joint-objective 默认系数，runner 必须显式传零。
+- 训练 role 数量由冻结 manifest 读取；当前 draft 的 known=72、novel=48，teacher-fit=5,732、selection/calibration=720/720、student-labeled=2,858、unlabeled pool=7,633。若 manifest digest/角色数不同，必须停止并重生成配方，不可静默沿用。
+- 预处理：full frame，不读 bbox；等比例缩放+居中补边至 224，训练随机水平翻转，ImageNet mean/std 归一化。
+- 发现：固定 `max_softmax` 已知分类分数，使用独立 calibration role 拟合 95% known-coverage threshold；detector rejection 作为候选池，不净化；student `projection_pca`（32 维，沿用当前实现的 whitening、不额外 normalize）+ KMeans (`n_init=10`, seed 42)，silhouette 在 K=2–50 自动选 K。整个决策不读取 novel 数或 labels。结果报告 known accuracy、AUROC/AUPR/拒识率、候选覆盖与污染、Auto-K 误差、ACC/NMI/ARI。该评价 recipe 已写入四臂共享配置校验；最终 evaluation runner 尚未实现，未解封 final labels。
+
+这些超参是候选协议，不是 Dogs 上确认过的最优值。训练员不得现场调参；若 known-only teacher gate 或运行稳定性失败，保留失败记录并报告，不转向未知标签挑模型。
+
+## 建议分阶段执行
+
+### 阶段 1：数据与环境 preflight（不训练）
+
+1. 核对学校/导师对本地学术训练的意见；记录 Stanford Dogs/ImageNet 来源说明。图片、checkpoint 不进 Git/远端。
+2. 对最终冻结 manifest 运行审计，检查 digest、路径重叠、known/novel 划分、角色计数、hidden/final paths-only。
+3. 在 GPU 上用合成 batch 运行 ResNet-34 teacher + ResNet-18 student 前向/反向，检查双模型显存、NaN、吞吐和数据 loader；真实图像最多 smoke 1–2 个训练 batch，不保存 checkpoint、不访问 selection/calibration/final 标签。
+4. dry-run 必须显示 teacher 和四臂完整配置及唯一 treatment 差异；输出目录新建且由 manifest+recipe digest 命名。
+
+通过后进入阶段 2；任一 role、digest、显存或 config 差异错误则停止修复，不开始正式训练。
+
+### 阶段 2：Teacher fit 与质量门
+
+只用 `teacher_fit` 训练，逐 epoch 在 `selection` 计算已知分类指标并按 known accuracy 保存 best checkpoint。训练日志不含 novel/test 标签、分数或指标。冻结后报告 selection accuracy、NLL/ECE、类别覆盖、权重动态范围与已知 teacher-error 排序诊断；后几项作为 teacher 描述诊断，不据此选择 uncertainty source。
+
+教师 known-only gate 候选在启动前固定为联合条件：selection accuracy `>=20%`（且高于 `1/K` 均匀猜测）、selection NLL `< log(K)`、selection 覆盖全部 known 类；训练曲线/梯度非有限、head 维度不匹配、checkpoint/manifest/seed/class list 不匹配同样停止。门槛只看 known selection，不得用 novel/test 结果补救或选 teacher。`20%` 是预先声明的工程准入线，不是 Stanford Dogs 上验证出的性能阈值；在正式训练委派前需由负责人确认并冻结，不能观察本轮 selection 结果后再改。
+
+通过后将同一个 teacher checkpoint hash 用于四臂；否则四臂实验不启动。
+
+### 阶段 3：Student 四臂训练
+
+每个 seed 先生成四份配置并自动验证差异；同 seed 四臂初始化相同。CE/standard/head/MC 顺序固定或每 seed 随机化并预先记录。逐 epoch 记录 known selection accuracy、CE/KD/discovery loss、KD 权重均值/标准差/ESS、耗时和峰值显存。只按 known accuracy 选 student checkpoint。运行失败保留日志并换新 run-id；禁止覆盖目录或静默复用旧 checkpoint。
+
+### 阶段 4：冻结与 sealed final evaluation
+
+冻结四臂 checkpoint、输入、候选 score、Auto-K 搜索规则、聚类器/seed、评估指标与代码 commit 后，才由独立 evaluation entry 显式解封 final role 一次。评估脚本只输出汇总 metrics；任何基于 final labels 的 per-class 诊断必须另存隔离文件，不得回流选参。先逐 seed 报告，再做 paired delta/区间，不将单 seed pilot 称为确认结果。
+
+## 现有代码状态与交接边界
+
+- 已有：manifest-gated role loader、known/hidden pipeline batch adapter、hidden label isolation、full-frame transform、四臂 candidate recipe validator、KD logits/weight source 解耦和 MC RNG 隔离、dry-run arm-diff summary。
+- 尚待实现/验证：真实 GPU 合成前后向 smoke、真实训练数据短 batch smoke、完整 GPU smoke/resume；独立 Dogs sealed Auto-K evaluation runner；正式执行前冻结 manifest 和 recipe。独立 Dogs teacher/student runner 已实现并有脚本级拒绝路径测试，但尚未在真实 Dogs 数据或 GPU 上验证。
+- Team B 可承接 teacher fit/known-only 质量报告；Team C 可承接冻结 checkpoint 的 Auto-K evaluation runner 与标签隔离审计；Team A 维护四臂配方、学生训练实现和 treatment 归因。任何人均不应在任务单冻结前单独启动正式训练。
+
+## 当前状态
+
+本文件是准备与交接草案，不是训练授权表或已冻结 manifest。若开始正式实验，执行人须先把最终 manifest/recipe digest 写入 run ledger，并从新 run-id 启动。代码与本地数据工作区仍未推送。

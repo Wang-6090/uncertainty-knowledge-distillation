@@ -12,6 +12,7 @@ from novel_discovery.data import TwoViewDataset
 from novel_discovery.stanford_dogs_protocol import (
     StanfordDogsHiddenRoleDataset,
     StanfordDogsKnownRoleDataset,
+    build_stanford_dogs_unlabeled_two_view_dataset,
     load_stanford_dogs_training_views,
     load_stanford_dogs_final_evaluation_view,
 )
@@ -193,3 +194,9 @@ def test_pipeline_adapters_collate_known_and_hidden_batches_without_labels(tmp_p
     assert len(hidden_batch) == 2
     assert tuple(hidden_batch[0].shape) == (2, 3, 6, 6)
     assert tuple(hidden_batch[1].shape) == (2, 3, 6, 6)
+
+    combined = build_stanford_dogs_unlabeled_two_view_dataset(views)
+    combined_batch = next(iter(DataLoader(combined, batch_size=3, shuffle=False)))
+    assert len(combined_batch) == 2
+    assert tuple(combined_batch[0].shape) == (3, 3, 6, 6)
+    assert tuple(combined_batch[1].shape) == (3, 3, 6, 6)

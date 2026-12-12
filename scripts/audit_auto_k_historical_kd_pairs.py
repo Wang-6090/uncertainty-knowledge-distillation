@@ -27,6 +27,7 @@ KD_SPECIFIC_FIELDS = {
     "uncertainty_weight_mode",
     "kd_uncertainty_source",
     "kd_mc_samples",
+    "kd_logits_source",
     "uncertainty_weight_min",
     "uncertainty_weight_max",
 }

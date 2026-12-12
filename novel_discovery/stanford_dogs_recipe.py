@@ -31,14 +31,65 @@ def sealed_ledger_record(run_identity: str, arm: str, recipe: dict[str, Any], se
     return {"run_identity": run_identity, "arm": arm, "manifest_sha256": recipe["manifest_sha256"], "recipe_sha256": hashlib.sha256(json.dumps(recipe, sort_keys=True).encode()).hexdigest(), "selection": selection, "final_evaluation_accessed": False}
 
 
-ARMS = {"ce", "standard_kd", "uncertainty_kd"}
+ARMS = {
+    "ce",
+    "standard_kd",
+    "head_uncertainty_kd",
+    "mc_epistemic_kd",
+}
+DISCOVERY_EVALUATION_RECIPE = {
+    "score": "max_softmax",
+    "threshold": "known_coverage",
+    "target_known_coverage": 0.95,
+    "threshold_fit_role": "calibration",
+    "candidate_mode": "detector_rejections",
+    "candidate_purification": "none",
+    "cluster_feature": "projection_pca",
+    "cluster_pca_dim": 32,
+    "cluster_normalize": False,
+    "cluster_whiten": True,
+    "cluster_method": "kmeans",
+    "cluster_n_init": 10,
+    "cluster_random_state": 42,
+    "cluster_k": "auto",
+    "cluster_selection": "silhouette",
+    "cluster_k_min": 2,
+    "cluster_k_max": 50,
+    "final_evaluation_access": "sealed_until_checkpoints_frozen",
+}
 SHARED_KEYS = {
     "manifest_sha256", "seed", "backbone", "image_size", "epochs",
     "batch_size", "student_init_seed", "teacher_checkpoint",
     "checkpoint_selection", "pretrained", "cluster_k", "evaluation_access",
-    "input_protocol",
+    "input_protocol", "temperature", "uncertainty_weight_mode",
+    "kd_logits_source", "kd_mc_samples", "optimizer", "learning_rate",
+    "weight_decay", "encoder_lr_scale", "freeze_bn_stats",
+    "student_objective", "teacher_recipe", "dropout", "proj_dim",
+    "num_workers", "lr_schedule",
+    "discovery_evaluation",
 }
-ARM_KEYS = SHARED_KEYS | {"alpha_kd", "kd_mode"}
+TREATMENT_KEYS = {"alpha_kd", "kd_mode", "kd_uncertainty_source"}
+ARM_KEYS = SHARED_KEYS | TREATMENT_KEYS
+
+
+def paired_recipe_diff_summary(arms: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Return a compact, deterministic proof of shared settings/treatments."""
+    validate_paired_recipe(arms)
+    canonical_shared = {
+        key: arms["ce"][key]
+        for key in sorted(SHARED_KEYS)
+    }
+    digest = hashlib.sha256(
+        json.dumps(canonical_shared, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+    return {
+        "shared_config_sha256": digest,
+        "varying_fields": sorted(TREATMENT_KEYS),
+        "treatments": {
+            name: {key: recipe[key] for key in sorted(TREATMENT_KEYS)}
+            for name, recipe in arms.items()
+        },
+    }
 
 
 def validate_paired_recipe(arms: dict[str, dict[str, Any]]) -> None:
@@ -71,14 +122,99 @@ def validate_paired_recipe(arms: dict[str, dict[str, Any]]) -> None:
         raise ValueError("standard_kd arm requires positive alpha_kd")
     if arms["standard_kd"].get("kd_mode") != "standard":
         raise ValueError("standard_kd arm must use standard KD")
-    if float(arms["uncertainty_kd"].get("alpha_kd", 0.0)) <= 0.0:
-        raise ValueError("uncertainty_kd arm requires positive alpha_kd")
-    if arms["uncertainty_kd"].get("kd_mode") != "uncertainty":
-        raise ValueError("uncertainty_kd arm must use uncertainty KD")
+    kd_alpha = float(arms["standard_kd"]["alpha_kd"])
+    for name in ("head_uncertainty_kd", "mc_epistemic_kd"):
+        if float(arms[name].get("alpha_kd", 0.0)) != kd_alpha:
+            raise ValueError(f"{name}: KD coefficient must match standard_kd")
+        if arms[name].get("kd_mode") != "uncertainty":
+            raise ValueError(f"{name}: arm must use uncertainty KD")
+    if arms["head_uncertainty_kd"].get("kd_uncertainty_source") != "head":
+        raise ValueError("head_uncertainty_kd must use the learned teacher head")
+    if arms["mc_epistemic_kd"].get("kd_uncertainty_source") != "mc_epistemic":
+        raise ValueError("mc_epistemic_kd must use MC epistemic uncertainty")
+    if any(recipe.get("kd_logits_source") != "deterministic" for recipe in arms.values()):
+        raise ValueError("all arms must use the same deterministic teacher logits")
+    if any(
+        recipe.get("uncertainty_weight_mode") != "mean_normalized"
+        for recipe in arms.values()
+    ):
+        raise ValueError("all arms must use mean-normalized uncertainty weights")
+    if any(float(recipe.get("temperature", 0.0)) != 2.0 for recipe in arms.values()):
+        raise ValueError("all arms must use KD temperature 2.0")
+    if any(int(recipe.get("kd_mc_samples", 0)) != 4 for recipe in arms.values()):
+        raise ValueError("all arms must freeze the MC pass budget at 4")
+    teacher_recipe = reference["teacher_recipe"]
+    expected_teacher_recipe = {
+        "fit_role": "teacher_fit",
+        "backbone": "resnet34",
+        "pretrained": False,
+        "image_size": 224,
+        "batch_size": 32,
+        "epochs": 12,
+        "optimizer": "AdamW",
+        "learning_rate": 1e-3,
+        "weight_decay": 1e-4,
+        "dropout": 0.2,
+        "proj_dim": 128,
+        "lr_schedule": "none",
+        "objective_profile": "known_ce_plus_confidence_uncertainty",
+        "alpha_unc": 0.1,
+        "uncertainty_target_mode": "confidence",
+        "checkpoint_selection": "known_acc",
+        "input_protocol": dict(STANFORD_DOGS_INPUT_PROTOCOL),
+        "other_auxiliaries": "disabled",
+    }
+    if teacher_recipe != expected_teacher_recipe:
+        raise ValueError("teacher recipe differs from the pre-registered known-only recipe")
+    expected_student_objective = {
+        "profile": "strict_known_ce_kd",
+        "supervised_role": "student_known_labeled",
+        "unlabeled_role": "unlabeled_train_pool",
+        "alpha_unc": 0.0,
+        "alpha_supcon": 0.0,
+        "alpha_proto": 0.0,
+        "discovery_pool_training": True,
+        "unlabeled_role_use": "student_known_labeled_plus_unlabeled_train_pool",
+        "hidden_pool_use": "unlabeled_two_view_representation_learning",
+        "alpha_discovery": 0.1,
+        "discovery_loss": "nt_xent",
+        "discovery_temperature": 0.2,
+        "joint_objectives": "disabled",
+        "other_auxiliaries": "disabled",
+    }
+    if any(recipe.get("student_objective") != expected_student_objective for recipe in arms.values()):
+        raise ValueError("student objective must keep all non-KD auxiliaries disabled")
+    if any(
+        recipe.get("discovery_evaluation") != DISCOVERY_EVALUATION_RECIPE
+        for recipe in arms.values()
+    ):
+        raise ValueError("all arms must share the frozen K-free discovery evaluation recipe")
+    if any(
+        recipe.get(key) != expected
+        for recipe in arms.values()
+        for key, expected in {
+            "backbone": "resnet18",
+            "image_size": 224,
+            "epochs": 20,
+            "batch_size": 32,
+            "student_init_seed": recipe.get("seed"),
+            "pretrained": False,
+            "optimizer": "AdamW",
+            "learning_rate": 1e-3,
+            "weight_decay": 1e-4,
+            "encoder_lr_scale": 1.0,
+            "freeze_bn_stats": False,
+            "dropout": 0.2,
+            "proj_dim": 128,
+            "num_workers": 0,
+            "lr_schedule": "none",
+        }.items()
+    ):
+        raise ValueError("student recipe differs from the pre-registered known-only recipe")
 
 
 def build_paired_recipe_template(manifest_path: str | Path, *, seed: int, teacher_checkpoint: str) -> dict[str, dict[str, Any]]:
-    """Create matched arm configs only from a frozen manifest; never starts work."""
+    """Create a matched candidate recipe from a frozen manifest; never trains."""
     manifest_path = Path(manifest_path)
     payload = json.loads(manifest_path.read_text(encoding="utf-8"))
     if not str(payload.get("status", "")).lower().startswith("frozen"):
@@ -86,15 +222,78 @@ def build_paired_recipe_template(manifest_path: str | Path, *, seed: int, teache
     shared = {
         "manifest_sha256": hashlib.sha256(manifest_path.read_bytes()).hexdigest(),
         "seed": int(seed), "backbone": "resnet18", "image_size": 224,
-        "epochs": 20, "batch_size": 16, "student_init_seed": int(seed),
+        "epochs": 20, "batch_size": 32, "student_init_seed": int(seed),
         "teacher_checkpoint": str(teacher_checkpoint), "checkpoint_selection": "known_acc",
         "pretrained": False, "cluster_k": "auto", "evaluation_access": "sealed",
         "input_protocol": dict(STANFORD_DOGS_INPUT_PROTOCOL),
+        "temperature": 2.0,
+        "uncertainty_weight_mode": "mean_normalized",
+        "kd_logits_source": "deterministic",
+        "kd_mc_samples": 4,
+        "optimizer": "AdamW",
+        "learning_rate": 1e-3,
+        "weight_decay": 1e-4,
+        "encoder_lr_scale": 1.0,
+        "freeze_bn_stats": False,
+        "dropout": 0.2,
+        "proj_dim": 128,
+        "num_workers": 0,
+        "lr_schedule": "none",
+        "student_objective": {
+            "profile": "strict_known_ce_kd",
+            "supervised_role": "student_known_labeled",
+            "unlabeled_role": "unlabeled_train_pool",
+            "alpha_unc": 0.0,
+            "alpha_supcon": 0.0,
+            "alpha_proto": 0.0,
+            "discovery_pool_training": True,
+            "unlabeled_role_use": "student_known_labeled_plus_unlabeled_train_pool",
+            "hidden_pool_use": "unlabeled_two_view_representation_learning",
+            "alpha_discovery": 0.1,
+            "discovery_loss": "nt_xent",
+            "discovery_temperature": 0.2,
+            "joint_objectives": "disabled",
+            "other_auxiliaries": "disabled",
+        },
+        "discovery_evaluation": dict(DISCOVERY_EVALUATION_RECIPE),
+        "teacher_recipe": {
+            "fit_role": "teacher_fit",
+            "backbone": "resnet34",
+            "pretrained": False,
+            "image_size": 224,
+            "batch_size": 32,
+            "epochs": 12,
+            "optimizer": "AdamW",
+            "learning_rate": 1e-3,
+            "weight_decay": 1e-4,
+            "dropout": 0.2,
+            "proj_dim": 128,
+            "lr_schedule": "none",
+            "objective_profile": "known_ce_plus_confidence_uncertainty",
+            "alpha_unc": 0.1,
+            "uncertainty_target_mode": "confidence",
+            "checkpoint_selection": "known_acc",
+            "input_protocol": dict(STANFORD_DOGS_INPUT_PROTOCOL),
+            "other_auxiliaries": "disabled",
+        },
     }
     arms = {
-        "ce": {**shared, "alpha_kd": 0.0, "kd_mode": "off"},
-        "standard_kd": {**shared, "alpha_kd": 1.0, "kd_mode": "standard"},
-        "uncertainty_kd": {**shared, "alpha_kd": 1.0, "kd_mode": "uncertainty"},
+        "ce": {
+            **shared, "alpha_kd": 0.0, "kd_mode": "off",
+            "kd_uncertainty_source": "head",
+        },
+        "standard_kd": {
+            **shared, "alpha_kd": 1.0, "kd_mode": "standard",
+            "kd_uncertainty_source": "head",
+        },
+        "head_uncertainty_kd": {
+            **shared, "alpha_kd": 1.0, "kd_mode": "uncertainty",
+            "kd_uncertainty_source": "head",
+        },
+        "mc_epistemic_kd": {
+            **shared, "alpha_kd": 1.0, "kd_mode": "uncertainty",
+            "kd_uncertainty_source": "mc_epistemic",
+        },
     }
     validate_paired_recipe(arms)
     return arms
