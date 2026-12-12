@@ -10971,3 +10971,8 @@ pilot-B 只将 teacher 预算改为 30 epochs；数据 manifest、72/48 split、
 Pilot-B teacher gate 失败后，下一步不启动 student，也不回改 12/30 epoch 协议。根据其逐 epoch 记录，先审计 accuracy 选点与概率质量的关系：重算 known-only accuracy/NLL/ECE，比较 accuracy 最优、NLL 最优及预先冻结 accuracy 约束下的候选 epoch；若存在独立 calibration role，再做 known-only temperature scaling 诊断，否则只做描述性固定温度分析。审计禁止访问 novel/final 标签，不使用候选池、Auto-K 或聚类结果选点。
 
 任务单见 [`docs/team_a_representation/stanford_dogs_teacher_selection_calibration_audit_20261213.md`](docs/team_a_representation/stanford_dogs_teacher_selection_calibration_audit_20261213.md)。该审计只用于决定是否值得注册新的 teacher 选模/校准 protocol，不改变 Pilot-A/B gate，也不授权 student 或 sealed evaluation。
+### 2026-12-13：完成 Dogs teacher epoch 只读审计工具
+
+当前环境尚未收到组员的 Pilot-B `runs`/checkpoint 产物，不能虚构数值或补训。因此先新增 `scripts/audit_teacher_epoch_history.py`，支持 JSON、JSONL 及常见 `validation`/`selection` 嵌套记录；只整理 known-only 每 epoch 的 accuracy、NLL、ECE、Brier、类别覆盖，标出均匀基线、各指标最优 epoch，并允许在审计前显式传入 accuracy 容差来报告约束下的 NLL 最优 epoch。工具不会读取或接受 novel/final 标签，不会拟合温度、改 checkpoint、选择阈值或启动 student。
+
+定向测试 `tests/test_teacher_epoch_audit.py`：**3 passed**；脚本编译和 `git diff --check` 通过。拿到组员完整 `epoch_history` 后，可直接运行该工具生成审计报告；若只有汇总表，则只做可得字段审计，不补训。
