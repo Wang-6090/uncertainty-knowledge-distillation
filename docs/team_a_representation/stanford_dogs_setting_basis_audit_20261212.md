@@ -6,7 +6,7 @@
 
 ## 结论
 
-已撤销没有依据的 20% teacher accuracy 线。仍发现几类相似风险：历史设置虽有来源，却没有 Dogs 上的适用性证据；不少数值是工程候选；部分评价规则只写目标，尚未精确定义算法。尤其是小 selection 被反复用于选模、95% coverage 的有限样本分位数约定未定、Auto-K 搜索上限可能截断结果。当前方案不能称为已冻结或验证的确认性配方；组员训练前须关闭这些项，或明确接受为 pilot 限制。
+已撤销没有依据的 20% teacher accuracy 线。仍有几类需受限解释的问题：历史设置虽有来源，却没有 Dogs 上的适用性证据；小 selection 被反复用于选模，只能支持 pilot；Auto-K 搜索上限可能截断结果。负责人已接受当前 Dogs 超参和 flip-only 作为 pilot，并预先确定 pooled 95% coverage 算法；其 evaluator 仍待实现与测试。当前方案不是 Dogs 上验证过的确认性配方。
 
 ## 按依据分类的设置
 
@@ -16,7 +16,7 @@
 | 输入 | 224 full-frame、保留纵横比居中补边、不读 bbox | 与项目图像级输入接口一致，并避免 hidden 类额外使用框标注；Stanford 原始基线使用 bbox，因此外部对比需说明协议差异。 | 有协议依据；并非与官方基线同条件。 |
 | 初始化 | teacher/student 均 scratch | Dogs 图片源自 ImageNet，避免预训练权重潜在来源重叠。 | 有数据来源审计依据。 |
 | Teacher / student 架构 | ResNet-34 / ResNet-18 | 复用项目已有教师/学生容量层级；没有 Dogs 上选型比较。 | 候选，不能称为更优架构。 |
-| epochs、batch、AdamW、lr、weight decay、dropout | teacher 12 epochs，student 20；batch 32；lr `1e-3`、wd `1e-4`、dropout `0.2` | 取自当前代码可运行性和资源预算的候选，不是 Dogs 收敛实验或开题规定。`lr_schedule=none` 也未比较。 | 待正式运行前由负责人批准为 pilot 固定预算；不可看 final 后调。 |
+| epochs、batch、AdamW、lr、weight decay、dropout | teacher 12 epochs，student 20；batch 32；lr `1e-3`、wd `1e-4`、dropout `0.2` | 取自当前代码可运行性和资源预算的候选，不是 Dogs 收敛实验或开题规定。`lr_schedule=none` 也未比较。 | 负责人已批准为 pilot 固定预算；不可看 final 后调。 |
 | teacher confidence loss | `alpha_unc=0.1` | 复用现有 teacher 实现的常用量级/默认目标；没有对 Dogs 验证该强度是否改善 uncertainty calibration。 | 候选；只作为固定 teacher recipe，不作为 treatment。 |
 | student unlabeled objective | 双视图 NT-Xent，`alpha_discovery=0.1`、temperature `0.2` | NT-Xent 用来让 hidden/unlabeled train pool 参与表征学习，符合 GCD 任务结构；两个具体超参在 Dogs 上未经验证，且不能从当前任务单推断是最优。 | 候选，四臂共享；若更改须重新冻结四臂 protocol。 |
 | KD | `alpha_kd=1`、temperature `2`；所有臂 teacher logits deterministic；head/MC 只改权重 | 这是本次机制归因的控制设计，降低 teacher soft target 与权重来源同时变化的混杂；不表示该量级在 Dogs 上已最优。 | 研究对照定义；完整 discovery 结果才回答主问题。 |
@@ -66,4 +66,14 @@ Stanford Dogs training transform 当前只有随机水平翻转；`TwoViewDatase
 
 另一个流程要求：负责人须公布唯一 protocol release commit SHA，所有组员在同一个 SHA 上生成 audit、dry-run 和训练；若代码改变则新开 protocol version。运行日志现在会自动记录 commit/dirty 状态，但训练流程仍依赖任务单要求组员使用同一个 release SHA。
 
-本审计未访问 Dogs 图像/标签、未训练、未解封 final evaluation。20% gate 修正及本审计结论应随同一分支代码提供给组员。
+本审计的代码/协议复核本身未训练或解封 final evaluation。20% gate 修正及本审计结论应随同一分支代码提供给组员。
+
+## 负责人批准与本机数据复核（2026-12-12）
+
+负责人已接受当前候选超参与 full-frame + flip-only 仅用于 pilot。sanity gate 的全类覆盖条件已降为诊断；95% pooled coverage 已按任务单定义为 `1-max_softmax` 的 split-conformal order statistic，ties 纳入并报告经验 coverage。正式数据使用依据仍未由公开条款明确确认。
+
+按更新版审计器重新扫描本机数据，另生成、不覆盖旧文件：`splits/stanford_dogs/draft_20261212_owner_refresh_manifest.json` 和 `splits/stanford_dogs/audit_20261212_owner_refresh.json`。新 draft SHA-256 为 `83bf490991b8500e3163b358f57d4fa1f0d0abdac8eabe2ad645938ac6da3ac0`；audit SHA-256 为 `7d20a1a86d1120debbcdea51b719f3deda2dd6229008addcf7ae62ddb932b2e7`；跨机器图像内容 inventory SHA-256 为 `6ED4880A5C3FAC1CA1C9280E08587B4D0439F7181A185BA21D4DE8BF090493B2`。类别 partition 与旧 draft 一致，72/48；safe train/test 为 11,931/8,523，角色隔离检查通过。
+
+原始官方列表的 37 组 train/test byte-identical 内容重复仍需如实记录，其中 8 组跨候选 known/novel 标签边界；但当前 safe partition 对 train 侧跨类冲突组整体剔除，并从 test 侧移除所有与官方 train 内容重复项。随后直接对当前 manifest 训练角色和 safe final paths 重新计算 SHA-256，训练角色 11,931 条均属于 safe train，train-role 与 final 的精确内容哈希交集为 0。该核查排除完全相同文件的泄漏，不能排除裁剪/重编码等视觉近重复。
+
+官方页面与 README 仍只证实数据来源、下载内容和引用要求，没有清楚图片再使用许可；ImageNet 条款页仍不可访问。本机 draft 维持 no-training-authorized；审批模板未填写许可确认字段，未冻结 manifest，也未启动训练。

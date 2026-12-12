@@ -10934,3 +10934,12 @@ CPF-SimGCD 的固定总类别数先验与中期材料的 Auto-K 边界不符，�
 负责人同时批准 pooled split-conformal 95% known-coverage 规则：非一致性 `1-max_softmax`，取 calibration 非一致性升序第 `ceil((n+1)*0.95)` 项为阈值；边界 ties 纳入并报告经验覆盖率。该规则是 exchangeability 假设下的 pooled marginal coverage，不保证逐类别覆盖。已把规则字段写入共享 discovery recipe；sealed evaluator 仍须由 Team C 实现并以合成数据测试后方可解封 final。正式 manifest 审批模板保持未填写，数据使用依据确认、manifest 冻结和真实数据 view/data-loader smoke 仍待完成；本次批准不启动训练。
 
 验证：Dogs 专项测试 `68 passed`，Python compile 通过。未读取真实 Dogs 图像/标签，未训练/解封 final。详见设置依据审计与下一阶段执行任务单。
+### 2026-12-12：Dogs 官方条款复核与负责人本机 preflight
+
+复核可访问的 [Stanford Dogs 官方页](https://vision.stanford.edu/aditya86/ImageNetDogs/main.html) 与 [README](https://vision.stanford.edu/aditya86/ImageNetDogs/README.txt)：官方页明确 120 类、20,580 张图片，说明数据由 ImageNet 图像/标注构建，提供图片/annotation/lists 下载并要求论文引用；README 列出文件与 split 并重复引用要求。两者未发现图片再使用许可或再分发授权条款。ImageNet [官方条款页](https://image-net.org/download.php) 本次 HTTPS 握手仍失败，故不能据当前公开材料确认项目训练使用已获准。已在设置审计补充来源和未决事项，审批模板保持未填写。
+
+重跑更新版 `audit_stanford_dogs_dataset.py`，新生成且不覆盖旧文件：`splits/stanford_dogs/draft_20261212_owner_refresh_manifest.json`、`splits/stanford_dogs/audit_20261212_owner_refresh.json`。新 draft SHA-256 `83bf490991b8500e3163b358f57d4fa1f0d0abdac8eabe2ad645938ac6da3ac0`；audit SHA-256 `7d20a1a86d1120debbcdea51b719f3deda2dd6229008addcf7ae62ddb932b2e7`；content inventory SHA-256 `6ED4880A5C3FAC1CA1C9280E08587B4D0439F7181A185BA21D4DE8BF090493B2`。class split 仍为 72/48 且与旧 draft partition digest 相同；safe train/test 11,931/8,523；所有角色隔离检查通过。
+
+补查 raw official train/test 有 37 组完全相同文件内容，其中 8 组穿过候选 known/novel 边界。当前安全生成器已对训练侧跨类内容冲突整体剔除，并将所有与官方 train 内容重合的 test 文件排除。再直接 hash 当前所有 manifest training role 与 safe final paths：训练角色 11,931 条都属于 safe train，二者精确内容哈希交集为 0。该证据只排除 byte-identical 泄漏，不覆盖视觉近重复。
+
+验证了本机报告的 draft 状态、角色与计数；未生成 frozen manifest、未填许可批准、未训练/推理/解封 final。负责人 pilot 接受决定及 conformal 阈值规则已在上一条日志登记。下一步仍需导师/学校确认数据使用条件，并由 Team C 完成 sealed evaluator 实现与合成测试。
