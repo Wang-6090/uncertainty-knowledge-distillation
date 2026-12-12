@@ -36,22 +36,21 @@ from novel_discovery.stanford_dogs_recipe import (
 from novel_discovery.pipeline import train_one_epoch_student, train_one_epoch_teacher
 
 
-TEACHER_MIN_SELECTION_ACC = 0.20
-
-
 def teacher_quality_gate(metrics: dict, num_classes: int) -> dict:
-    """Apply the frozen known-only gate; no novel/final statistic is accepted."""
+    """Reject only chance-level or numerically invalid known-only teachers.
+
+    This is a minimal sanity gate, not a teacher performance target or research
+    endpoint. It intentionally has no arbitrary absolute accuracy cutoff.
+    """
     if num_classes < 2:
         raise ValueError("teacher gate requires at least two known classes")
     gate = {
-        "selection_accuracy_min": TEACHER_MIN_SELECTION_ACC,
         "selection_accuracy_above_uniform": metrics["known_acc"] > 1.0 / num_classes,
         "selection_nll_below_uniform": metrics["known_nll"] < math.log(num_classes),
         "selection_classes_covered": metrics["selection_classes_covered"] == num_classes,
     }
     gate["passed"] = (
-        metrics["known_acc"] >= TEACHER_MIN_SELECTION_ACC
-        and gate["selection_accuracy_above_uniform"]
+        gate["selection_accuracy_above_uniform"]
         and gate["selection_nll_below_uniform"]
         and gate["selection_classes_covered"]
     )

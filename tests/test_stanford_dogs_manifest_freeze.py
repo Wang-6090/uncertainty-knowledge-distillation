@@ -83,7 +83,7 @@ def _approval(audit_path, draft_path):
         "data_use_confirmed": True,
         "protocol_id": "dogs-four-arm-v1",
         "protocol_approved": True,
-        "teacher_gate_approved": True,
+        "teacher_gate_policy_approved": True,
         "draft_manifest_sha256": sha256_file(draft_path),
         "source_data_sha256": dataset_fingerprint(_audit()),
         "source_audit_sha256": sha256_file(audit_path),
@@ -115,7 +115,7 @@ def test_freeze_requires_explicit_human_approvals_and_preserves_draft(tmp_path):
     [
         ("approval", "data_use_confirmed", False, "data_use_confirmed"),
         ("approval", "protocol_approved", False, "protocol_approved"),
-        ("approval", "teacher_gate_approved", False, "teacher_gate_approved"),
+        ("approval", "teacher_gate_policy_approved", False, "teacher_gate_policy_approved"),
         ("audit", "image_files_present_and_readable", False, "image/annotation integrity"),
     ],
 )

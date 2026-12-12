@@ -23,7 +23,7 @@
 - 预处理：full frame，不读 bbox；等比例缩放+居中补边至 224，训练随机水平翻转，ImageNet mean/std 归一化。
 - 发现：固定 `max_softmax` 已知分类分数，使用独立 calibration role 拟合 95% known-coverage threshold；detector rejection 作为候选池，不净化；student `projection_pca`（32 维，沿用当前实现的 whitening、不额外 normalize）+ KMeans (`n_init=10`, seed 42)，silhouette 在 K=2–50 自动选 K。整个决策不读取 novel 数或 labels。结果报告 known accuracy、AUROC/AUPR/拒识率、候选覆盖与污染、Auto-K 误差、ACC/NMI/ARI。该评价 recipe 已写入四臂共享配置校验；最终 evaluation runner 尚未实现，未解封 final labels。
 
-这些超参是候选协议，不是 Dogs 上确认过的最优值。训练员不得现场调参；若 known-only teacher gate 或运行稳定性失败，保留失败记录并报告，不转向未知标签挑模型。
+这些超参是候选协议，不是 Dogs 上确认过的最优值。训练员不得现场调参；若 known-only teacher sanity gate 或运行稳定性失败，保留失败记录并报告，不转向未知标签挑模型。
 
 ## 建议分阶段执行
 
@@ -40,7 +40,7 @@
 
 只用 `teacher_fit` 训练，逐 epoch 在 `selection` 计算已知分类指标并按 known accuracy 保存 best checkpoint。训练日志不含 novel/test 标签、分数或指标。冻结后报告 selection accuracy、NLL/ECE、类别覆盖、权重动态范围与已知 teacher-error 排序诊断；后几项作为 teacher 描述诊断，不据此选择 uncertainty source。
 
-教师 known-only gate 候选在启动前固定为联合条件：selection accuracy `>=20%`（且高于 `1/K` 均匀猜测）、selection NLL `< log(K)`、selection 覆盖全部 known 类；训练曲线/梯度非有限、head 维度不匹配、checkpoint/manifest/seed/class list 不匹配同样停止。门槛只看 known selection，不得用 novel/test 结果补救或选 teacher。`20%` 是预先声明的工程准入线，不是 Stanford Dogs 上验证出的性能阈值；在正式训练委派前需由负责人确认并冻结，不能观察本轮 selection 结果后再改。
+Teacher 只设最低限度的 known-only sanity gate：selection accuracy 高于 `1/K` 均匀猜测、selection NLL `< log(K)`、selection 覆盖全部 known 类；训练/梯度非有限、head 维度不匹配、checkpoint/manifest/seed/class list 不匹配同样停止。这里不再使用 `20%` 绝对准确率线，因为该数字没有 Dogs 或项目协议依据。这个 gate 只排除未显示高于均匀基线或数值异常的 teacher，不代表“teacher 足够好”或验证不确定性有效；需报告 accuracy/NLL/ECE，不能用 novel/test 结果补救或选 teacher。
 
 通过后将同一个 teacher checkpoint hash 用于四臂；否则四臂实验不启动。
 

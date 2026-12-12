@@ -8,14 +8,14 @@
 
 ## 当前阻塞与开工条件
 
-现有 Stanford Dogs manifest 状态为 draft，训练入口会拒绝它；不得通过改写 `status` 字符串绕过冻结检查。当前代码与任务单已发布到共享分支，commit 为 `192ccf2`。开始真实训练前，负责人需要：
+现有 Stanford Dogs manifest 状态为 draft，训练入口会拒绝它；不得通过改写 `status` 字符串绕过冻结检查。当前代码与任务单已发布到共享分支。开始真实训练前，负责人需要：
 
-1. 组员从共享 GitHub 分支 `codex/wxy-3407-audit` 获取代码，并 checkout 固定 commit `192ccf2`；不要从某位成员的工作区拷贝文件。Dogs 数据、manifest 与其他实验产物不得上传到仓库。
+1. 组员从共享 GitHub 分支 `codex/wxy-3407-audit` 获取代码；开始每次实验时记录当次 `git rev-parse HEAD`，不要从某位成员的工作区拷贝文件。Dogs 数据、manifest 与其他实验产物不得上传到仓库。
 2. 核对 Stanford Dogs 的数据来源、许可/学校要求及可用于本项目训练的条件，并记录核查结论。官方数据页与 README 当前没有给出清楚、独立的图像再使用许可，不能由“可以下载”推断训练已获准；原始图片、标注、checkpoint 不提交到 Git 或远端。
 3. 每位执行人按照官方 Stanford Dogs 数据页面获取获准使用的数据包，在自己机器上解压到任意目录，并通过 `--data-root` 提供路径。需要官方图像包、annotation 包和 lists 包；本实验不需要预计算 `train_data.mat`/`test_data.mat` 特征。数据目录必须包含 `images/Images`、`annotation/Annotation`、`lists`，官方列表包括 `file_list.mat`、`train_list.mat`、`test_list.mat`。使用前运行完整性审计；如官方链接不可用，由负责人提供可信官方来源镜像及校验值，不从个人网盘或未经核验的第三方副本取代。
-4. 通过仓库中的审计脚本生成新的 draft，再由负责人填写审批记录模板；用 manifest freeze 工具生成**新的 frozen manifest**，不覆盖 draft。工具会逐项比较 draft 的类别划分/角色路径和 audit report，并要求审批记录绑定确切的 draft SHA-256、audit SHA-256、数据指纹、具名审批人、数据使用依据、协议批准及 teacher gate 批准；成功后把这些信息写入 frozen manifest。记录脚本版本、官方 train/test 列表 hash、数据内容审计结果和 manifest SHA-256。manifest 含逐图路径，默认留在执行环境；跨成员共享时只交换必要的非敏感摘要与 hash，除非确认 GitHub 仓库访问范围和数据许可允许，否则不上传完整 manifest。
+4. 通过仓库中的审计脚本生成新的 draft，再由负责人填写审批记录模板；用 manifest freeze 工具生成**新的 frozen manifest**，不覆盖 draft。工具会逐项比较 draft 的类别划分/角色路径和 audit report，并要求审批记录绑定确切的 draft SHA-256、audit SHA-256、数据指纹、具名审批人、数据使用依据、协议批准及 teacher sanity gate 定义批准；成功后把这些信息写入 frozen manifest。记录脚本版本、官方 train/test 列表 hash、数据内容审计结果和 manifest SHA-256。manifest 含逐图路径，默认留在执行环境；跨成员共享时只交换必要的非敏感摘要与 hash，除非确认 GitHub 仓库访问范围和数据许可允许，否则不上传完整 manifest。
 5. 检查冻结 manifest 的角色隔离、重复/冲突处理和路径完整性。训练端只需看到 `teacher_fit`、`selection`、`calibration`、`student_known_labeled` 和 paths-only `unlabeled_train_pool`；hidden 图片不得伴随标签，final role 在训练阶段不得构造成带标签数据集。
-6. 在训练启动前确认并冻结本单中的候选超参及 teacher gate。尤其 `selection accuracy >=20%` 是工程准入候选线，不是 Dogs 上已验证的研究阈值；不能看完本次 selection 结果再修改。
+6. 在训练启动前确认并冻结本单中的候选超参及 teacher sanity gate。该 gate 只要求 known selection accuracy 高于 `1/K`、NLL 优于均匀预测基线、覆盖全部 known 类；不设无依据的绝对准确率线，也不把 sanity gate 解释为 teacher 质量结论。
 7. 对冻结 manifest 运行只读审计、完整四臂 dry-run、合成输入的 teacher/student 前后向 GPU smoke；检查显存、非有限 loss/gradient、配置差异和输出目录。若这些检查未通过，不得开始正式训练。
 
 **任何一项未完成都停在 preflight 阶段，不启动长训练。** 当前脚本不会做 final evaluation；Team C 的独立 sealed evaluation runner 是训练结果解封前的另一个必需交付。
@@ -51,7 +51,7 @@
 - 只用 `teacher_fit`；AdamW，learning rate `1e-3`，weight decay `1e-4`，batch size `32`，最多 `12` epochs。
 - 目标为 known CE + confidence uncertainty alignment，`alpha_unc=0.1`；其他 auxiliary 关闭。
 - 每 epoch 在独立 `selection` role 计算 known accuracy、NLL、15-bin ECE、类别覆盖；checkpoint 只按 known selection accuracy 选择。calibration role 不参与 teacher 训练/选模。
-- Teacher gate 联合条件：selection accuracy `>=20%` 且高于 `1/K`；selection NLL `< log(K)`；selection 覆盖全部 known 类。训练/梯度出现 NaN/Inf、类别维度错误、teacher/manifest/seed/class list 不匹配均停止。失败 checkpoint 只作为失败证据保存，不进入 student 阶段。
+- Teacher sanity gate 联合条件：selection accuracy 高于 `1/K`；selection NLL `< log(K)`；selection 覆盖全部 known 类。训练/梯度出现 NaN/Inf、类别维度错误、teacher/manifest/seed/class list 不匹配均停止。没有额外的绝对准确率阈值；sanity gate 不等于“teacher 质量充分”的科学证明。失败 checkpoint 只作为失败证据保存，不进入 student 阶段。
 
 ### Student 四臂
 
@@ -83,14 +83,14 @@
 
 ## 执行顺序与命令模板
 
-当前任务单所在工作区的最新代码尚未完整推送到 GitHub；负责人发布后，执行人应按固定 commit 取得代码。当前数据审计脚本生成 draft manifest；新增的 freeze 工具只有在负责人提供真实审批记录后才能生成 frozen 文件，不能替代许可判断或批准动作。训练命令仅展示 frozen manifest 和预注册配置就绪后的接口形式。
+共享分支提供本任务所需代码。执行人应从指定分支取得代码，并把实际 checkout 的 commit SHA 写入实验记录。当前数据审计脚本生成 draft manifest；freeze 工具只有在负责人提供真实审批记录后才能生成 frozen 文件，不能替代许可判断或批准动作。训练命令仅展示 frozen manifest 和预注册配置就绪后的接口形式。
 
 ```bash
-# 从共享仓库和指定分支取得代码，并固定到本任务验证过的版本
+# 从共享仓库取得指定分支；记录实际使用的分支 HEAD commit SHA
 git clone --branch codex/wxy-3407-audit --single-branch \
   https://github.com/Wang-6090/uncertainty-knowledge-distillation.git
 cd uncertainty-knowledge-distillation
-git checkout 192ccf2
+git rev-parse HEAD
 
 # 数据由执行人按 Stanford Dogs 官方页面获取并解压；路径通过参数提供
 python scripts/audit_stanford_dogs_dataset.py \
@@ -148,7 +148,7 @@ python scripts/train_stanford_dogs.py student \
 
 ## 当前交付状态
 
-- 已有训练入口、teacher gate/checkpoint pairing 校验、四臂 recipe validator、known-only selection 指标和候选 Auto-K evaluation contract；相关 Dogs 测试最近 **55 passed**，KD/uncertainty 定向回归 **68 passed**。
+- 已有训练入口、teacher sanity gate/checkpoint pairing 校验、四臂 recipe validator、known-only selection 指标和候选 Auto-K evaluation contract；相关 Dogs 测试最近 **63 passed**，KD/uncertainty 定向回归 **68 passed**。
 - 训练 runner 尚未在真实 Dogs 图像或 GPU 上完成 smoke/训练。
-- 当前 manifest 仍为 draft；数据许可确认、负责人填写审批记录、20% teacher gate 的批准以及 Team C sealed evaluation runner 均待完成。frozen manifest 的受控生成工具已实现，但没有审批凭据时不会产出 frozen 文件。
-- 本任务单是给组员拆分下一阶段工作的操作规格，不构成 final evaluation 解封或自动启动训练授权。验证过的代码与文档已发布到指定分支 commit `192ccf2`；数据图片和逐图 manifest 未上传。
+- 当前 manifest 仍为 draft；数据许可确认、负责人填写审批记录、sanity gate 定义的批准以及 Team C sealed evaluation runner 均待完成。frozen manifest 的受控生成工具已实现，但没有审批凭据时不会产出 frozen 文件。
+- 本任务单是给组员拆分下一阶段工作的操作规格，不构成 final evaluation 解封或自动启动训练授权。验证过的代码与文档已发布到指定分支；数据图片和逐图 manifest 未上传。

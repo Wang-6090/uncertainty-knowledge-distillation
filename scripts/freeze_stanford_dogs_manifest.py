@@ -27,7 +27,7 @@ REQUIRED_APPROVAL_FIELDS = {
     "data_use_confirmed",
     "protocol_id",
     "protocol_approved",
-    "teacher_gate_approved",
+    "teacher_gate_policy_approved",
     "draft_manifest_sha256",
     "source_data_sha256",
     "source_audit_sha256",
@@ -104,7 +104,7 @@ def freeze_manifest(draft_path: Path, audit_path: Path, approval_path: Path,
         date.fromisoformat(approval["approval_date"])
     except (TypeError, ValueError) as error:
         raise ValueError("approval_date must use YYYY-MM-DD") from error
-    for key in ("data_use_confirmed", "protocol_approved", "teacher_gate_approved"):
+    for key in ("data_use_confirmed", "protocol_approved", "teacher_gate_policy_approved"):
         if approval[key] is not True:
             raise ValueError(f"approval record does not confirm {key}")
     if approval["draft_manifest_sha256"] != sha256_file(draft_path):

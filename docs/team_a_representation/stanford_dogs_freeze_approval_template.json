@@ -5,7 +5,7 @@
   "data_use_confirmed": false,
   "protocol_id": "dogs-four-arm-v1",
   "protocol_approved": false,
-  "teacher_gate_approved": false,
+  "teacher_gate_policy_approved": false,
   "draft_manifest_sha256": "",
   "source_data_sha256": "",
   "source_audit_sha256": ""

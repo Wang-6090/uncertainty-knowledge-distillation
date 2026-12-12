@@ -167,7 +167,7 @@ def test_teacher_quality_gate_requires_accuracy_nll_and_full_known_coverage():
     }
     assert teacher_quality_gate(passing, 72)["passed"] is True
     assert teacher_quality_gate(
-        {**passing, "known_acc": 0.19}, 72
+        {**passing, "known_acc": 0.01}, 72
     )["passed"] is False
     assert teacher_quality_gate(
         {**passing, "known_nll": 5.0}, 72
@@ -175,6 +175,17 @@ def test_teacher_quality_gate_requires_accuracy_nll_and_full_known_coverage():
     assert teacher_quality_gate(
         {**passing, "selection_classes_covered": 71}, 72
     )["passed"] is False
+
+
+def test_teacher_sanity_gate_has_no_arbitrary_twenty_percent_cutoff():
+    metrics = {
+        "known_acc": 0.02,
+        "known_nll": 3.0,
+        "selection_classes_covered": 72,
+    }
+    result = teacher_quality_gate(metrics, 72)
+    assert result["selection_accuracy_above_uniform"] is True
+    assert result["passed"] is True
 
 
 def test_known_metrics_reports_selection_only_ece_and_class_coverage():

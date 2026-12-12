@@ -1,5 +1,11 @@
 # 基于不确定性知识蒸馏的新类发现方法
 
+## 2026-12-12：撤销无依据的 Dogs teacher 20% gate
+
+更正本日早先的方案设置：我曾把 selection accuracy `>=20%` 写成 teacher gate，但该阈值既非开题/中期要求，也无 Dogs 先导数据、既有协议或文献依据；它只是未经论证的工程猜值，不应要求负责人为其背书，也不应冻结。已从 runner、任务单、handoff 和审批模板移除该绝对线。当前仅保留 known-only sanity gate：selection accuracy 高于均匀猜测 `1/K`、NLL 低于均匀预测基线 `log(K)`、selection 覆盖全部 known 类；数值异常或维度/配对错误亦停止。此 gate 只表示未明显差于均匀基线，不代表 teacher 质量充分，须同时报告 accuracy/NLL/ECE；不确定性 KD 效果仍由四臂下游新类发现结果判断。增加测试保证 2% accuracy（72 known 类时高于 `1/K`）不会因为任意 20% 线而失败，chance-level、NLL 与 coverage 失败仍被拒绝。审批字段改为 `teacher_gate_policy_approved`，只批准该 sanity 规则。此前日志中关于 20% 是“候选工程准入线、待负责人冻结”的表述由本条撤销。后续设置阈值时先给出研究目的、统计/协议依据和替代方案，再写入任务单；没有依据时不设绝对性能门槛。
+
+修正后的 Dogs + freeze 聚焦测试 **63 passed**，KD/uncertainty 定向回归 **68 passed, 273 deselected**；相关脚本编译及 diff 检查通过。当前任务单继续要求组员记录实际 checkout 的 commit SHA，避免文档固定指向被后续修订的旧提交。修订将推送到同一共享分支。
+
 ## 2026-12-12：Manifest 冻结门与训练前职责闭合
 
 根据组员从共享仓库复现实验的要求，新增 `freeze_stanford_dogs_manifest.py` 和空白审批模板。Freeze 工具不会替代使用许可或实验批准；它要求具名负责人、日期、数据使用依据/确认、protocol 与 teacher gate 批准，并绑定 audit report SHA-256 和基于来源/安全路径/计数的 dataset fingerprint；同时验证 audit role checks、draft source hashes、exact-content-safe 角色结构。成功时另写 frozen 文件并保留 draft，不覆盖；不满足审批记录时拒绝生成。新增合成测试覆盖成功冻结、拒绝 false/missing approvals、audit 失败/摘要错配与拒绝覆盖。
