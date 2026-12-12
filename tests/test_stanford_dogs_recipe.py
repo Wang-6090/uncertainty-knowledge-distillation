@@ -4,6 +4,7 @@ import json
 import pytest
 
 from novel_discovery.stanford_dogs_recipe import build_paired_recipe_template, checkpoint_selection_record, validate_paired_recipe
+from novel_discovery.stanford_dogs import STANFORD_DOGS_INPUT_PROTOCOL
 
 
 def _arms():
@@ -13,6 +14,7 @@ def _arms():
         "student_init_seed": 9, "teacher_checkpoint": "teacher.pt",
         "checkpoint_selection": "known_acc", "pretrained": False,
         "cluster_k": "auto", "evaluation_access": "sealed",
+        "input_protocol": dict(STANFORD_DOGS_INPUT_PROTOCOL),
     }
     return {
         "ce": {**shared, "alpha_kd": 0.0, "kd_mode": "off"},

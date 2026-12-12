@@ -5,12 +5,59 @@ from __future__ import annotations
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterable, Literal
 
-from PIL import Image
+from PIL import Image, ImageOps
 from scipy.io import loadmat
 from torch.utils.data import Dataset
+from torchvision import transforms
 
 
 LabelPolicy = Literal["hidden", "known_train", "evaluation"]
+
+STANFORD_DOGS_INPUT_PROTOCOL = {
+    "source": "full_image_no_annotation_bbox",
+    "geometry": "aspect_preserving_resize_and_center_pad",
+    "image_size": 224,
+    "train_augmentation": ["random_horizontal_flip"],
+    "evaluation_augmentation": [],
+    "normalization": "imagenet_mean_std",
+}
+
+
+class _ResizeAndPadSquare:
+    def __init__(self, size: int) -> None:
+        self.size = int(size)
+        if self.size <= 0:
+            raise ValueError("image size must be positive")
+
+    def __call__(self, image: Image.Image) -> Image.Image:
+        image = image.convert("RGB")
+        resized = ImageOps.contain(
+            image,
+            (self.size, self.size),
+            method=Image.Resampling.BICUBIC,
+        )
+        # Padding color approximates ImageNet RGB mean; after normalization it
+        # is close to zero and retains the entire uncropped source frame.
+        canvas = Image.new("RGB", (self.size, self.size), color=(124, 116, 104))
+        offset = ((self.size - resized.width) // 2, (self.size - resized.height) // 2)
+        canvas.paste(resized, offset)
+        return canvas
+
+
+def build_stanford_dogs_transforms(image_size: int = 224):
+    """Build paired full-frame transforms without using annotation boxes."""
+    resize_and_pad = _ResizeAndPadSquare(image_size)
+    normalize = transforms.Normalize(
+        mean=(0.485, 0.456, 0.406),
+        std=(0.229, 0.224, 0.225),
+    )
+    train_transform = transforms.Compose(
+        [resize_and_pad, transforms.RandomHorizontalFlip(), transforms.ToTensor(), normalize]
+    )
+    evaluation_transform = transforms.Compose(
+        [resize_and_pad, transforms.ToTensor(), normalize]
+    )
+    return train_transform, evaluation_transform
 
 
 def _read_file_paths(list_path: Path) -> list[str]:

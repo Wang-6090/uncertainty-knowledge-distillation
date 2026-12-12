@@ -10875,3 +10875,7 @@ CPF-SimGCD 的固定总类别数先验与中期材料的 Auto-K 边界不符，�
 ### 2026-12-12：Stanford Dogs draft manifest 本地刷新
 
 用户表示 Dogs“应该可以使用”，据此继续非破坏性准备本地候选协议；官方许可来源仍未闭合，故状态保留 draft。用更新后的审计器生成新 manifest/audit，未覆盖旧版、未加入 Git。新清单通过 `validate_training_manifest`；partition digest 与旧 draft 相同，safe train/test 为 `11,931/8,523`，known/novel 为 `72/48`，teacher fit/selection/calibration/student labeled/hidden 行数为 `5,732/720/720/2,858/7,633`；hidden 和 final roles 均为 paths-only，终测路径与训练角色互斥。未训练、推理或用终测标签选择协议。详见 [`stanford_dogs_manifest_draft_refresh_20261212.md`](docs/team_a_representation/stanford_dogs_manifest_draft_refresh_20261212.md)。
+
+### 2026-12-12：Stanford Dogs 整图协议与 uncertainty source 决策门
+
+按开题/中期图像级流程选择整图输入，不使用 Stanford 官方 baseline 的 bbox 标注，以免对 hidden/novel 样本引入额外定位信息；外部结果将与官方 bbox 基线分开解释。实现保持纵横比缩放并填充到 224×224、训练随机水平翻转、评估确定性、ImageNet normalization，配方 digest 绑定具体输入规范；合成图像测试通过。Dogs protocol/image-view/recipe/runner/dataset-audit 专项测试 `45 passed`，编译与 diff 检查通过。审计显示 draft roles 完整互斥；但 uncertainty-KD 的 source 尚未冻结：现有默认 learned head 历史上低于 max-softmax teacher-error 基线，而 MC source 缺少独立资格证据且既有下游结果 no-go。完整 recipe 不能留 source 隐式默认，需用户判断此次 Dogs 外部验证是忠实检验现有 head 方法，还是改用 MC uncertainty 方法；在该选择之前不冻结 manifest、不训练。详见 [`stanford_dogs_full_frame_protocol_review_20261212.md`](docs/team_a_representation/stanford_dogs_full_frame_protocol_review_20261212.md)。

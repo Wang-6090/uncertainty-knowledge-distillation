@@ -5,7 +5,7 @@ from PIL import Image
 import pytest
 from scipy.io import savemat
 
-from novel_discovery.stanford_dogs import StanfordDogsImageView
+from novel_discovery.stanford_dogs import StanfordDogsImageView, build_stanford_dogs_transforms
 
 
 def _make_tiny_dogs_root(root: Path) -> tuple[str, str]:
@@ -100,3 +100,20 @@ def test_explicit_manifest_paths_restrict_each_view_to_its_role(tmp_path):
             label_policy="hidden",
             paths=["not-listed/bad.jpg"],
         )
+
+
+def test_full_frame_transform_preserves_aspect_ratio_and_is_deterministic_for_eval():
+    from PIL import Image
+    import torch
+
+    train_transform, evaluation_transform = build_stanford_dogs_transforms(224)
+    source = Image.new("RGB", (80, 40), color=(255, 0, 0))
+    first = evaluation_transform(source)
+    second = evaluation_transform(source)
+    assert tuple(first.shape) == (3, 224, 224)
+    assert torch.equal(first, second)
+    # A 2:1 source is resized to 224x112 and padded top/bottom, not stretched
+    # or center-cropped; the center row retains the source red channel.
+    assert first[0, 112, 112] > first[1, 112, 112]
+    assert torch.allclose(first[:, 10, 112], torch.zeros(3), atol=0.06)
+    assert tuple(train_transform(source).shape) == (3, 224, 224)

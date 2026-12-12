@@ -4,6 +4,7 @@ import pytest
 from scipy.io import savemat
 from scripts.run_stanford_dogs_sealed import dry_run
 from novel_discovery.stanford_dogs_recipe import build_paired_recipe_template
+from novel_discovery.stanford_dogs import STANFORD_DOGS_INPUT_PROTOCOL
 
 
 def _sealed_report():
@@ -13,6 +14,7 @@ def _sealed_report():
             "epochs": 20, "batch_size": 16, "student_init_seed": 1,
             "teacher_checkpoint": "teacher.pt", "checkpoint_selection": "known_acc",
             "pretrained": False, "cluster_k": "auto", "evaluation_access": "sealed",
+            "input_protocol": dict(STANFORD_DOGS_INPUT_PROTOCOL),
             "alpha_kd": alpha, "kd_mode": mode,
         }
         for name, alpha, mode in (("ce", 0.0, "off"), ("standard_kd", 1.0, "standard"), ("uncertainty_kd", 1.0, "uncertainty"))

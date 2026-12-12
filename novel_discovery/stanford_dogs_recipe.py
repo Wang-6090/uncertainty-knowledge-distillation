@@ -7,6 +7,8 @@ import hashlib
 import json
 from pathlib import Path
 
+from .stanford_dogs import STANFORD_DOGS_INPUT_PROTOCOL
+
 
 def write_result_ledger(path: str | Path, record: dict[str, Any]) -> None:
     """Create a result ledger once; never silently overwrite a run record."""
@@ -34,6 +36,7 @@ SHARED_KEYS = {
     "manifest_sha256", "seed", "backbone", "image_size", "epochs",
     "batch_size", "student_init_seed", "teacher_checkpoint",
     "checkpoint_selection", "pretrained", "cluster_k", "evaluation_access",
+    "input_protocol",
 }
 ARM_KEYS = SHARED_KEYS | {"alpha_kd", "kd_mode"}
 
@@ -57,6 +60,8 @@ def validate_paired_recipe(arms: dict[str, dict[str, Any]]) -> None:
             raise ValueError(f"{name}: final evaluation access must remain sealed")
         if not recipe.get("manifest_sha256"):
             raise ValueError(f"{name}: frozen manifest digest is required")
+        if recipe.get("input_protocol") != STANFORD_DOGS_INPUT_PROTOCOL:
+            raise ValueError(f"{name}: input protocol must use the frozen full-frame policy")
         for key in SHARED_KEYS:
             if recipe.get(key) != reference.get(key):
                 raise ValueError(f"{name}: paired arm differs on shared key {key!r}")
@@ -84,6 +89,7 @@ def build_paired_recipe_template(manifest_path: str | Path, *, seed: int, teache
         "epochs": 20, "batch_size": 16, "student_init_seed": int(seed),
         "teacher_checkpoint": str(teacher_checkpoint), "checkpoint_selection": "known_acc",
         "pretrained": False, "cluster_k": "auto", "evaluation_access": "sealed",
+        "input_protocol": dict(STANFORD_DOGS_INPUT_PROTOCOL),
     }
     arms = {
         "ce": {**shared, "alpha_kd": 0.0, "kd_mode": "off"},
