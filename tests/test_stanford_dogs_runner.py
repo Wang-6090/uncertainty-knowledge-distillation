@@ -7,6 +7,9 @@ from scripts.run_stanford_dogs_sealed import dry_run
 from scripts.train_stanford_dogs import (
     RepeatToLength,
     _known_metrics,
+    _require_finite_scalars,
+    _runtime_metadata,
+    _validate_worker_count,
     teacher_quality_gate,
     validate_teacher_checkpoint,
 )
@@ -186,6 +189,35 @@ def test_teacher_sanity_gate_has_no_arbitrary_twenty_percent_cutoff():
     result = teacher_quality_gate(metrics, 72)
     assert result["selection_accuracy_above_uniform"] is True
     assert result["passed"] is True
+
+
+def test_nonfinite_training_stats_and_selection_logits_fail_closed():
+    with pytest.raises(FloatingPointError, match="non-finite"):
+        _require_finite_scalars("train", {"loss": float("nan")})
+
+    class NonfiniteModel(torch.nn.Module):
+        def forward(self, images):
+            return {"logits": images}
+
+    logits = torch.tensor([[float("inf"), 0.0]])
+    labels = torch.tensor([0])
+    loader = [(logits, labels, labels, torch.ones_like(labels), torch.arange(1))]
+    with pytest.raises(FloatingPointError, match="selection logits"):
+        _known_metrics(NonfiniteModel(), loader, torch.device("cpu"), 2)
+
+
+def test_runtime_record_captures_code_and_compute_provenance():
+    metadata = _runtime_metadata(torch.device("cpu"))
+    assert metadata["git_commit"]
+    assert "git_worktree_dirty" in metadata
+    assert metadata["torch_version"]
+    assert metadata["device"] == "cpu"
+
+
+def test_runtime_worker_override_cannot_drift_from_recipe():
+    _validate_worker_count(0, {"num_workers": 0})
+    with pytest.raises(ValueError, match="differs from frozen recipe"):
+        _validate_worker_count(2, {"num_workers": 0})
 
 
 def test_known_metrics_reports_selection_only_ece_and_class_coverage():

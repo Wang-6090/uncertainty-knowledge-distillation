@@ -1,5 +1,7 @@
 # 不确定性来源匹配的 KD 对照合同（2026-12-12）
 
+> 后续审计修订：本文件中的 Dogs 配方数值均为候选，不是 Dogs 上验证过的设置；teacher gate 现只做 known-only 均匀基线 sanity check，不设无依据的绝对准确率门槛。双视图增强强度、超参依据和冻结条件见 [`stanford_dogs_setting_basis_audit_20261212.md`](stanford_dogs_setting_basis_audit_20261212.md)。
+
 ## 要回答的问题
 
 在同一教师、学生初始化、数据角色和训练预算下，逐样本不确定性加权是否比普通 KD 改善新类发现；如果有差异，learned uncertainty head 与 MC-dropout epistemic uncertainty 哪种权重信号更有用？这区分“加权是否有增量”和“估计器选择是否有影响”。
@@ -33,16 +35,12 @@ MC-epistemic 值按 `log(K_known)` 归一化并截断至 [0,1]，再与 head 输
 
 ## 训练前门槛
 
-### Dogs runner 的候选训练合同
+### Dogs runner 当前状态与候选合同
 
-本节取代下方较早的“preflight recipe 尚不完整”概述：配方候选已补齐为可审计结构，但 Dogs trainer 仍待实现。
+Dogs teacher/student runner、role loader、四臂 recipe validator 与 synthetic dry-run 已实现；训练尚未在真实 Dogs loader 或真实 GPU 上验证，sealed Auto-K evaluator 也尚未实现。
 
-为保持开题中的新类发现目标，student 不采用纯闭集 CE/KD。四臂都用同一 labeled-known role 计算 CE/KD，并对无标签 train pool 做固定权重的双视图 NT-Xent（候选 `alpha_discovery=0.1, temperature=0.2`）；hidden target 不读取。SupCon/prototype、rejection head/objective、候选筛选训练等额外辅助项关闭，避免多 treatment。候选 student 为 ResNet-18 from-scratch、20 epochs、batch 32、AdamW lr `1e-3`。
+为保持开题中的新类发现目标，student 四臂均使用 known CE/KD，并对无标签训练池做双视图 NT-Xent；hidden target 不读取。当前 ResNet-18/34、epochs、batch、AdamW、learning rate、`alpha_unc`、`alpha_discovery`、温度及 flip-only augmentation 都是 Dogs pilot 候选，不是经 Dogs 收敛/敏感性研究确认的配方。具体清单与依据见 [`stanford_dogs_setting_basis_audit_20261212.md`](stanford_dogs_setting_basis_audit_20261212.md)。
 
-Teacher 候选为 ResNet-34 from-scratch，只读 `teacher_fit` role，12 epochs、batch 32、AdamW lr `1e-3`，known CE 加 confidence uncertainty loss（`alpha_unc=0.1`），selection 只看 known accuracy。Teacher 质量门需要单独预注册具体阈值；不能因为保存了 checkpoint 就默认通过。
+当前 draft selection 为每类 10 张，且同一角色被反复用于逐 epoch 选最大准确率；best 指标不具独立验证意义，sanity gate 仅排除明显低于均匀基线/数值异常的情况。evaluation recipe 的 95% known coverage 尚缺精确的有限样本 quantile/ties 规则，sealed evaluator 尚待实现。旧测试数字只对应其当时 checkout，应以最新实验日志为准。
 
-这些是当前可交工程实现的 candidate recipe，不是 Dogs 上验证过的最优超参。下一准备阶段将完成 Dogs roles 到 `train_one_epoch_teacher` / `train_one_epoch_student` 的最小适配，验证 hidden 图像进入 unlabeled two-view loss 时不会读取其标签，并让 dry-run 输出 teacher 与四臂归一化完整配置及唯一差异。随后补 checkpoint、known-only teacher 质量门、账本/断点和 sealed Auto-K 评价接口；届时把训练与最终评价分配给组员运行。
-
-Stanford Dogs preflight recipe 现有四臂模板和校验器；它强制四臂共享确定性 logits、温度 2、mean-normalized 权重、MC 4 passes、seed/backbone/数据协议与 known-only 选择规则，且 standard/head/MC KD 的 `alpha_kd` 相同。允许的 treatment 字段仅包括 `alpha_kd`、`kd_mode`、`kd_uncertainty_source`，其组合被逐项校验。Dogs 专项测试 **45 passed**。这仍不是完整训练命令：模板当前的 20 epochs / batch 16 是早期 preflight 值，teacher optimizer/目标、student 的 SupCon/prototype 等辅助项、学习率与执行预算尚未从主线方案中逐项冻结；实际 Dogs trainer 也尚未实现。不得把该模板当成已注册 recipe。
-
-继续准备时应实现 teacher/student role loader 对 `train_one_epoch_teacher` / `train_one_epoch_student` 的最小适配，并让 dry-run 显示 teacher 与四个 student arms 的完整归一化配置及逐项差异；验证 labeled-known 和 hidden 无标签图像进入双视图 loss 时不会附带/读取 hidden targets。再补 checkpoint 选择、known-only teacher 质量门、账本、断点恢复及 sealed Auto-K evaluation 接口。准备闭合后，真实训练阶段交给组员执行。当前不启动正式训练、不解封 final 评价、不推送。
+正式运行前仍须满足：负责人确认数据使用依据；角色清单冻结；负责人接受 pilot 候选及 flip-only；真实数据 loader/view smoke 通过；独立 evaluator 明确并测试 quantile 算法、标签隔离与汇总白名单。未完成这些事项不得把任务单交给组员启动正式训练，也不得解封 final 评价。

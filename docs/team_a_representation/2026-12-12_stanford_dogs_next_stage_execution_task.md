@@ -10,13 +10,14 @@
 
 现有 Stanford Dogs manifest 状态为 draft，训练入口会拒绝它；不得通过改写 `status` 字符串绕过冻结检查。当前代码与任务单已发布到共享分支。开始真实训练前，负责人需要：
 
-1. 组员从共享 GitHub 分支 `codex/wxy-3407-audit` 获取代码；开始每次实验时记录当次 `git rev-parse HEAD`，不要从某位成员的工作区拷贝文件。Dogs 数据、manifest 与其他实验产物不得上传到仓库。
+1. 负责人先公布本次冻结的 protocol release commit SHA；所有组员必须 checkout 同一个 SHA，并在运行记录中保存 `git rev-parse HEAD` 与 dirty 状态。若训练代码/配方有任何变化，需重新审阅 recipe 并发布新的 release SHA，不能让不同 commit 混在同一配对实验中。Dogs 数据、manifest 与其他实验产物不得上传到仓库。
 2. 核对 Stanford Dogs 的数据来源、许可/学校要求及可用于本项目训练的条件，并记录核查结论。官方数据页与 README 当前没有给出清楚、独立的图像再使用许可，不能由“可以下载”推断训练已获准；原始图片、标注、checkpoint 不提交到 Git 或远端。
 3. 每位执行人按照官方 Stanford Dogs 数据页面获取获准使用的数据包，在自己机器上解压到任意目录，并通过 `--data-root` 提供路径。需要官方图像包、annotation 包和 lists 包；本实验不需要预计算 `train_data.mat`/`test_data.mat` 特征。数据目录必须包含 `images/Images`、`annotation/Annotation`、`lists`，官方列表包括 `file_list.mat`、`train_list.mat`、`test_list.mat`。使用前运行完整性审计；如官方链接不可用，由负责人提供可信官方来源镜像及校验值，不从个人网盘或未经核验的第三方副本取代。
-4. 通过仓库中的审计脚本生成新的 draft，再由负责人填写审批记录模板；用 manifest freeze 工具生成**新的 frozen manifest**，不覆盖 draft。工具会逐项比较 draft 的类别划分/角色路径和 audit report，并要求审批记录绑定确切的 draft SHA-256、audit SHA-256、数据指纹、具名审批人、数据使用依据、协议批准及 teacher sanity gate 定义批准；成功后把这些信息写入 frozen manifest。记录脚本版本、官方 train/test 列表 hash、数据内容审计结果和 manifest SHA-256。manifest 含逐图路径，默认留在执行环境；跨成员共享时只交换必要的非敏感摘要与 hash，除非确认 GitHub 仓库访问范围和数据许可允许，否则不上传完整 manifest。
+4. 通过仓库中的审计脚本生成新的 draft，再由负责人填写审批记录模板；用 manifest freeze 工具生成**新的 frozen manifest**，不覆盖 draft。工具逐项比较 draft 类别划分/角色路径和 audit report，并要求审批记录绑定确切的 draft SHA-256、audit SHA-256、跨机器稳定的数据指纹、具名审批人、数据使用依据、协议批准及 teacher sanity gate 定义批准。数据指纹包含所有图像内容 hash 的 inventory digest，而不包含执行机的绝对根目录。每位组员必须在自己的官方下载数据上重跑 audit；训练入口会要求本机 audit fingerprint 与 frozen manifest 匹配。记录脚本版本、official list hash、内容 inventory digest 和 manifest SHA-256；逐图路径 manifest 通过受控方式传递，不放入 Git。
 5. 检查冻结 manifest 的角色隔离、重复/冲突处理和路径完整性。训练端只需看到 `teacher_fit`、`selection`、`calibration`、`student_known_labeled` 和 paths-only `unlabeled_train_pool`；hidden 图片不得伴随标签，final role 在训练阶段不得构造成带标签数据集。
-6. 在训练启动前确认并冻结本单中的候选超参及 teacher sanity gate。该 gate 只要求 known selection accuracy 高于 `1/K`、NLL 优于均匀预测基线、覆盖全部 known 类；不设无依据的绝对准确率线，也不把 sanity gate 解释为 teacher 质量结论。
+6. 在训练启动前明确把本单数值批准为 **pilot 候选**，或先完成有依据的预算/敏感性论证后再冻结；它们不是 Dogs 上验证过的推荐值。当前 selection 为每个 known 类 10 张，teacher/student 会跨多个 epoch 在同一小集合上选最大 accuracy，best selection 指标有重复试选偏差。若本轮仍采用，只用于 pilot checkpoint 选择；逐 epoch 曲线和逐类计数都要留档，不将 best selection 指标当独立泛化证据。sanity gate 只要求 accuracy 高于 `1/K`、NLL 优于均匀预测基线、覆盖全部 known 类；它复用 selection 数据，只能作为最低限度异常检查，不是 teacher 质量结论。
 7. 对冻结 manifest 运行只读审计、完整四臂 dry-run、合成输入的 teacher/student 前后向 GPU smoke；检查显存、非有限 loss/gradient、配置差异和输出目录。若这些检查未通过，不得开始正式训练。
+8. 在冻结设置前做无标签双视图差异 smoke。当前增强只有随机水平翻转，两次独立采样约一半会得到相同方向；记录少量 training-role 图像的同像素比例及变换摘要，再由负责人明确接受 flip-only 候选或重新预注册 photometric augmentation。不可看 final 结果后更改。
 
 **任何一项未完成都停在 preflight 阶段，不启动长训练。** 当前脚本不会做 final evaluation；Team C 的独立 sealed evaluation runner 是训练结果解封前的另一个必需交付。
 
@@ -28,7 +29,8 @@
 | Stanford Dogs 官方来源 | [Stanford Dogs 数据页](https://vision.stanford.edu/aditya86/ImageNetDogs/main.html) | 每位执行人按官方页面获取 `images.tar`、`annotation.tar`、`lists.tar`；项目组既不通过 GitHub 分发图片，也不以未经核验的第三方副本替换官方来源。既有归档体积记录约为 793,579,520 / 21,852,160 / 481,280 bytes，仅作下载完整性提示，官方没有提供可用的逐包校验 hash。先遵守来源方和学校的使用要求。 |
 | 数据根目录 | 执行人自选位置，通过 `--data-root <DATA_ROOT>` 传入 | 目录需包含 `images/Images`、`annotation/Annotation`、`lists`；具体盘符/绝对路径不写入共享任务单。 |
 | 当前 draft manifest | 维护者生成的 draft 审计产物 | 仅供协议/审计检查；不能用于训练，也不能改成 frozen 冒充已审定。组员不要假定可从 GitHub 获取该逐图清单。 |
-| 新冻结 manifest | 通过审阅后的冻结流程生成 `frozen_<date>_<protocol>.json` | 训练、配方、账本均绑定其 SHA-256；逐图路径 manifest 保存在受控实验存储中，跨成员只同步必要摘要/hash。 |
+| 新冻结 manifest | 通过审阅后的冻结流程生成 `frozen_<date>_<protocol>.json` | 训练、配方、账本均绑定其 SHA-256；逐图路径 manifest 保存在受控实验存储中，通过受控方式传递给执行人。 |
+| 执行人本机数据 audit | 每位执行人对自己的官方下载数据运行完整审计 | 全图内容 inventory SHA-256 必须匹配 frozen manifest；训练脚本拒绝数据指纹不同的副本。 |
 | 训练角色 | frozen manifest 内的 known roles、student known labeled、unlabeled train pool | known 图像可携带 known label；unlabeled pool 只能供双视图无标签目标使用。 |
 | calibration role | frozen manifest 中独立的 known calibration 图像 | 不用于 teacher/student 训练或 checkpoint 选择；只供最终 frozen discovery protocol 拟合 95% known-coverage threshold。 |
 | final evaluation role | manifest 中隔离的 paths-only role | 训练与调参阶段不可加载标签。须待模型、配方及 evaluation code 冻结后由独立 evaluation runner 显式解封。 |
@@ -36,7 +38,7 @@
 
 每位执行人可选择自己的数据和 run 存储路径，并通过命令行参数或环境变量提供；共享任务单不依赖个人绝对路径。原始数据、annotation、checkpoint、含逐图路径的 manifest 与逐样本预测不进 Git。代码、无敏感信息的配置模板、审计/训练记录格式和本任务单应发布到共享分支，确保组员能从 GitHub 取得同一实现。
 
-## 冻结的候选四臂设置
+## 候选四臂设置（负责人批准并绑定 recipe hash 后冻结）
 
 ### 公共数据与预处理
 
@@ -76,20 +78,23 @@
 - 候选池：detector rejections；不做 candidate purification。
 - 聚类表示：student `projection_pca`，PCA 维度 `32`，不额外 normalize，沿用当前 pipeline whitening。
 - 聚类：KMeans，`n_init=10`，random state `42`。
-- Auto-K：silhouette，搜索 `K=2..50`；不把 novel 类数量、标签或 per-class 结果输入候选生成、K 选择或参数选择。
+- Auto-K：silhouette，搜索 `K=2..50`；范围继承项目现有 pipeline，不按本 split novel 数设定。不把 novel 类数量、标签或 per-class 结果输入候选生成、K 选择或参数选择。若所选 K 落在 2 或 50 边界，标注为搜索范围受限。
 - 报告 known 分类、AUROC/AUPR/FPR95/拒识、候选数量/覆盖/污染、Auto-K 估计及事后绝对误差、候选聚类 ACC/NMI/ARI；逐 seed 报告，再做配对差异。单 seed 只能称 pilot/screen。
 
-这只是已冻结在配方中的 evaluation 设计；当前尚无 Stanford Dogs sealed evaluation runner。Team C 必须在 final role 解封前交付独立 runner、标签隔离审计和汇总输出检查。
+这是绑定在当前候选配方中的 evaluation 设计，不代表评价合同已冻结；当前尚无 Stanford Dogs sealed evaluation runner。Team C 必须在 final role 解封前交付独立 runner、标签隔离审计和汇总输出检查。
+
+**另一个未闭合项：**“95% coverage”目前只定义目标，没有定义有限样本 quantile/order-statistic、插值与 ties 处理。Team C 实现 evaluator 时必须先固定算法，并用合成分数验证经验 coverage 与边界行为；在此之前不得把评价合同称为完整冻结。`K=2..50` 虽沿用已有范围且保持 K-free，但命中任一边界只能报告为搜索窗受限。
 
 ## 执行顺序与命令模板
 
 共享分支提供本任务所需代码。执行人应从指定分支取得代码，并把实际 checkout 的 commit SHA 写入实验记录。当前数据审计脚本生成 draft manifest；freeze 工具只有在负责人提供真实审批记录后才能生成 frozen 文件，不能替代许可判断或批准动作。训练命令仅展示 frozen manifest 和预注册配置就绪后的接口形式。
 
 ```bash
-# 从共享仓库取得指定分支；记录实际使用的分支 HEAD commit SHA
+# 从共享仓库取得指定分支；负责人公布 protocol release SHA 后统一 checkout
 git clone --branch codex/wxy-3407-audit --single-branch \
   https://github.com/Wang-6090/uncertainty-knowledge-distillation.git
 cd uncertainty-knowledge-distillation
+git checkout <protocol-release-commit-SHA>
 git rev-parse HEAD
 
 # 数据由执行人按 Stanford Dogs 官方页面获取并解压；路径通过参数提供
@@ -107,6 +112,9 @@ python scripts/freeze_stanford_dogs_manifest.py \
   --output <RUN_ROOT>/frozen_manifest.json
 
 # freeze 成功且审批完成后：先审计 frozen manifest，再输出完整 dry-run
+python scripts/audit_stanford_dogs_dataset.py \
+  --data-root <DATA_ROOT> --seed <registered-split-seed> \
+  --output <RUN_ROOT>/local_data_audit.json
 python scripts/inspect_stanford_dogs_training_protocol.py \
   --data-root <DATA_ROOT> --manifest <FROZEN_MANIFEST>
 python scripts/run_stanford_dogs_sealed.py \
@@ -117,9 +125,11 @@ python scripts/run_stanford_dogs_sealed.py \
 # 所有 preflight/GPU smoke 通过且 gate 已冻结后，才由获派执行人运行
 python scripts/train_stanford_dogs.py teacher \
   --data-root <DATA_ROOT> --manifest <FROZEN_MANIFEST> \
+  --audit-report <RUN_ROOT>/local_data_audit.json \
   --output <RUN_ROOT>/teacher --seed <registered-seed> --device cuda --execute
 python scripts/train_stanford_dogs.py student \
   --data-root <DATA_ROOT> --manifest <FROZEN_MANIFEST> \
+  --audit-report <RUN_ROOT>/local_data_audit.json \
   --teacher-checkpoint <RUN_ROOT>/teacher/teacher.pt \
   --output <RUN_ROOT>/<arm> --seed <registered-seed> \
   --arm <ce|standard_kd|head_uncertainty_kd|mc_epistemic_kd> \
@@ -148,7 +158,7 @@ python scripts/train_stanford_dogs.py student \
 
 ## 当前交付状态
 
-- 已有训练入口、teacher sanity gate/checkpoint pairing 校验、四臂 recipe validator、known-only selection 指标和候选 Auto-K evaluation contract；相关 Dogs 测试最近 **63 passed**，KD/uncertainty 定向回归 **68 passed**。
+- 已有训练入口、teacher sanity gate/checkpoint pairing 校验、四臂 recipe validator、known-only selection 指标和候选 Auto-K evaluation contract；本轮 Dogs 专项测试 **68 passed**，KD/uncertainty 定向回归 **46 passed**。前者不覆盖真实图像/GPU训练，也不代表 evaluation runner 已完成。
 - 训练 runner 尚未在真实 Dogs 图像或 GPU 上完成 smoke/训练。
-- 当前 manifest 仍为 draft；数据许可确认、负责人填写审批记录、sanity gate 定义的批准以及 Team C sealed evaluation runner 均待完成。frozen manifest 的受控生成工具已实现，但没有审批凭据时不会产出 frozen 文件。
+- 当前 manifest 仍为 draft；数据许可确认、负责人填写审批记录、flip-only 视图增强是否足够的决定以及 Team C sealed evaluation runner 均待完成。frozen manifest 的受控生成工具已实现，但没有审批凭据时不会产出 frozen 文件；训练前还必须用本机完整图像 inventory audit 与冻结指纹匹配。
 - 本任务单是给组员拆分下一阶段工作的操作规格，不构成 final evaluation 解封或自动启动训练授权。验证过的代码与文档已发布到指定分支；数据图片和逐图 manifest 未上传。

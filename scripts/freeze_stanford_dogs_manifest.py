@@ -18,6 +18,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from novel_discovery.stanford_dogs_protocol import validate_training_manifest
+from novel_discovery.stanford_dogs_fingerprint import dataset_fingerprint
 
 
 REQUIRED_APPROVAL_FIELDS = {
@@ -42,18 +43,6 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest().upper()
 
 
-def dataset_fingerprint(audit: dict) -> str:
-    payload = {
-        "source_hashes": audit.get("source_hashes", {}),
-        "safe_path_hashes": audit.get("safe_path_hashes", {}),
-        "image_count": audit.get("image_count"),
-        "official_train_count": audit.get("official_train_count"),
-        "official_test_count": audit.get("official_test_count"),
-    }
-    serialized = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
-    return hashlib.sha256(serialized).hexdigest().upper()
-
-
 def freeze_manifest(draft_path: Path, audit_path: Path, approval_path: Path,
                     output_path: Path) -> dict:
     """Write a new frozen artifact; never edits or overwrites the draft."""
@@ -75,7 +64,10 @@ def freeze_manifest(draft_path: Path, audit_path: Path, approval_path: Path,
     if not role_checks or not all(value is True for value in role_checks.values()):
         raise ValueError("dataset audit role-isolation checks did not all pass")
     required_hashes = draft.get("source_hashes", {})
-    for key in ("train_list_mat_sha256", "test_list_mat_sha256", "audit_script_sha256"):
+    for key in (
+        "train_list_mat_sha256", "test_list_mat_sha256", "audit_script_sha256",
+        "image_content_inventory_sha256",
+    ):
         if not required_hashes.get(key):
             raise ValueError(f"draft manifest is missing source hash {key}")
         if required_hashes[key] != audit.get("source_hashes", {}).get(key):

@@ -9,7 +9,9 @@ import argparse
 import hashlib
 import json
 import math
+import numbers
 import random
+import subprocess
 import sys
 from pathlib import Path
 
@@ -33,6 +35,7 @@ from novel_discovery.stanford_dogs_recipe import (
     build_paired_recipe_template,
     validate_paired_recipe,
 )
+from novel_discovery.stanford_dogs_fingerprint import verify_dataset_fingerprint
 from novel_discovery.pipeline import train_one_epoch_student, train_one_epoch_teacher
 
 
@@ -44,6 +47,7 @@ def teacher_quality_gate(metrics: dict, num_classes: int) -> dict:
     """
     if num_classes < 2:
         raise ValueError("teacher gate requires at least two known classes")
+    _require_finite_scalars("teacher gate metrics", metrics)
     gate = {
         "selection_accuracy_above_uniform": metrics["known_acc"] > 1.0 / num_classes,
         "selection_nll_below_uniform": metrics["known_nll"] < math.log(num_classes),
@@ -55,6 +59,15 @@ def teacher_quality_gate(metrics: dict, num_classes: int) -> dict:
         and gate["selection_classes_covered"]
     )
     return gate
+
+
+def _require_finite_scalars(name: str, values: dict) -> None:
+    """Stop instead of persisting a run with NaN/Inf scalar metrics."""
+    for key, value in values.items():
+        if isinstance(value, bool) or value is None or not isinstance(value, numbers.Real):
+            continue
+        if not math.isfinite(float(value)):
+            raise FloatingPointError(f"{name}.{key} is non-finite: {value!r}")
 
 
 def validate_teacher_checkpoint(teacher_blob: dict, *, manifest_sha256: str,
@@ -126,6 +139,51 @@ def _device(name: str) -> torch.device:
     return device
 
 
+def _runtime_metadata(device: torch.device) -> dict:
+    """Capture enough environment provenance to compare team-member runs."""
+    try:
+        revision = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, check=True,
+            capture_output=True, text=True,
+        ).stdout.strip()
+        dirty = bool(subprocess.run(
+            ["git", "status", "--porcelain"], cwd=ROOT, check=True,
+            capture_output=True, text=True,
+        ).stdout.strip())
+    except (OSError, subprocess.CalledProcessError):
+        revision, dirty = None, None
+    return {
+        "git_commit": revision,
+        "git_worktree_dirty": dirty,
+        "python_version": sys.version.split()[0],
+        "torch_version": torch.__version__,
+        "cuda_version": torch.version.cuda,
+        "device": str(device),
+        "device_name": torch.cuda.get_device_name(device) if device.type == "cuda" else None,
+        "cudnn_deterministic": torch.backends.cudnn.deterministic,
+        "cudnn_benchmark": torch.backends.cudnn.benchmark,
+        "deterministic_algorithms": torch.are_deterministic_algorithms_enabled(),
+    }
+
+
+def _verify_audit_binding(manifest_path: Path, audit_path: Path) -> dict:
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    audit = json.loads(audit_path.read_text(encoding="utf-8"))
+    fingerprint = verify_dataset_fingerprint(manifest, audit)
+    return {
+        "dataset_fingerprint": fingerprint,
+        "local_audit_report_sha256": hashlib.sha256(audit_path.read_bytes()).hexdigest(),
+    }
+
+
+def _validate_worker_count(num_workers: int, recipe: dict) -> None:
+    expected = int(recipe["num_workers"])
+    if int(num_workers) != expected:
+        raise ValueError(
+            f"num_workers={num_workers} differs from frozen recipe value {expected}"
+        )
+
+
 def _known_metrics(model, loader, device, num_classes: int) -> dict:
     model.eval()
     nll_sum = 0.0
@@ -140,6 +198,8 @@ def _known_metrics(model, loader, device, num_classes: int) -> dict:
             images = images.to(device)
             labels = labels.to(device)
             logits = model(images)["logits"]
+            if not torch.isfinite(logits).all():
+                raise FloatingPointError("selection logits contain NaN or Inf")
             probabilities = logits.softmax(dim=1)
             confidence, prediction = probabilities.max(dim=1)
             nll_sum += float(torch.nn.functional.cross_entropy(logits, labels, reduction="sum"))
@@ -184,6 +244,12 @@ def _common_loader(dataset, *, batch_size: int, shuffle: bool, workers: int):
 def train_teacher(args) -> Path:
     if args.output.exists():
         raise FileExistsError("teacher output already exists; use a new run directory")
+    arms = build_paired_recipe_template(
+        args.manifest, seed=args.seed, teacher_checkpoint=str(args.output / "teacher.pt")
+    )
+    validate_paired_recipe(arms)
+    _validate_worker_count(args.num_workers, arms["ce"])
+    dataset_binding = _verify_audit_binding(args.manifest, args.audit_report)
     _seed_everything(args.seed)
     views = _load_views(args)
     train_data = StanfordDogsKnownRoleDataset(views.teacher_fit)
@@ -214,7 +280,11 @@ def train_teacher(args) -> Path:
             uncertainty_target_mode="confidence",
             freeze_bn_stats=False,
         )
+        _require_finite_scalars("teacher training stats", train_stats)
         metrics = _known_metrics(model, selection_loader, device, len(views.known_classes))
+        _require_finite_scalars("teacher selection metrics", metrics)
+        if metrics["known_rows"] <= 0:
+            raise RuntimeError("teacher selection role produced no rows")
         history.append({"epoch": epoch + 1, "train": train_stats, "selection": metrics})
         _append_jsonl(args.output / "epoch_history.jsonl", history[-1])
         if best_metrics is None or metrics["known_acc"] > best_metrics["known_acc"]:
@@ -229,9 +299,9 @@ def train_teacher(args) -> Path:
         "phase": "teacher",
         "seed": args.seed,
         "manifest_sha256": hashlib.sha256(args.manifest.read_bytes()).hexdigest(),
-        "teacher_recipe": build_paired_recipe_template(
-            args.manifest, seed=args.seed, teacher_checkpoint=str(args.output / "teacher.pt")
-        )["ce"]["teacher_recipe"],
+        "teacher_recipe": arms["ce"]["teacher_recipe"],
+        "runtime": _runtime_metadata(device),
+        "dataset_binding": dataset_binding,
         "best_selection": best_metrics,
         "teacher_gate": teacher_gate,
         "history": history,
@@ -258,11 +328,13 @@ def train_student_arm(args) -> Path:
         raise ValueError(f"unknown arm {args.arm!r}")
     if args.output.exists():
         raise FileExistsError("student output already exists; use a new run directory")
+    dataset_binding = _verify_audit_binding(args.manifest, args.audit_report)
     arms = build_paired_recipe_template(
         args.manifest, seed=args.seed, teacher_checkpoint=str(args.teacher_checkpoint)
     )
     validate_paired_recipe(arms)
     recipe = arms[args.arm]
+    _validate_worker_count(args.num_workers, recipe)
     teacher_blob = torch.load(args.teacher_checkpoint, map_location="cpu", weights_only=False)
     expected_manifest = recipe["manifest_sha256"]
     _seed_everything(int(recipe["student_init_seed"]))
@@ -343,7 +415,11 @@ def train_student_arm(args) -> Path:
             alpha_joint_novel_margin=0.0,
             alpha_joint_known_consistency=0.0,
         )
+        _require_finite_scalars("student training stats", train_stats)
         metrics = _known_metrics(student, selection_loader, device, len(views.known_classes))
+        _require_finite_scalars("student selection metrics", metrics)
+        if metrics["known_rows"] <= 0:
+            raise RuntimeError("student selection role produced no rows")
         history.append({
             "epoch": epoch + 1,
             "train": train_stats,
@@ -376,6 +452,8 @@ def train_student_arm(args) -> Path:
             "phase": "student",
             "arm": args.arm,
             "recipe": recipe,
+            "runtime": _runtime_metadata(device),
+            "dataset_binding": dataset_binding,
             "best_selection": best_metrics,
             "history": history,
             "final_evaluation_accessed": False,
@@ -389,6 +467,7 @@ def main() -> None:
     parser.add_argument("phase", choices=("teacher", "student"))
     parser.add_argument("--data-root", type=Path, required=True)
     parser.add_argument("--manifest", type=Path, required=True)
+    parser.add_argument("--audit-report", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--device", default="auto")

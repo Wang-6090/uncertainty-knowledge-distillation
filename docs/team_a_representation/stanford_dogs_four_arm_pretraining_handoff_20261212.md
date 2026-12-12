@@ -23,7 +23,9 @@
 - 预处理：full frame，不读 bbox；等比例缩放+居中补边至 224，训练随机水平翻转，ImageNet mean/std 归一化。
 - 发现：固定 `max_softmax` 已知分类分数，使用独立 calibration role 拟合 95% known-coverage threshold；detector rejection 作为候选池，不净化；student `projection_pca`（32 维，沿用当前实现的 whitening、不额外 normalize）+ KMeans (`n_init=10`, seed 42)，silhouette 在 K=2–50 自动选 K。整个决策不读取 novel 数或 labels。结果报告 known accuracy、AUROC/AUPR/拒识率、候选覆盖与污染、Auto-K 误差、ACC/NMI/ARI。该评价 recipe 已写入四臂共享配置校验；最终 evaluation runner 尚未实现，未解封 final labels。
 
-这些超参是候选协议，不是 Dogs 上确认过的最优值。训练员不得现场调参；若 known-only teacher sanity gate 或运行稳定性失败，保留失败记录并报告，不转向未知标签挑模型。
+这些超参是候选协议，不是 Dogs 上确认过的最优值；架构、epoch、优化器、学习率、`alpha_unc`、NT-Xent 的 `alpha_discovery/temperature` 尤其如此。训练员不得现场调参；若 known-only teacher sanity gate 或运行稳定性失败，保留失败记录并报告，不转向未知标签挑模型。双视图当前只有随机翻转，负责人需在真实数据 view-diversity smoke 后决定是否接受该弱增强候选；不得现场替换增强。
+
+当前 selection 是每个 known 类 10 张；teacher/student 在相同 selection 上跨多个 epoch 选最大 accuracy，best 值受重复试选影响，只能用于 pilot checkpoint selection，必须保留逐 epoch 曲线与逐类计数。sanity gate 复用该数据，不能作为独立质量验证。95% coverage 目前未定义具体有限样本 quantile/ties 规则，sealed evaluator 实现前不能认为评价合同完整冻结。
 
 ## 建议分阶段执行
 

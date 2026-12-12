@@ -10919,3 +10919,11 @@ CPF-SimGCD 的固定总类别数先验与中期材料的 Auto-K 边界不符，�
 ### 2026-12-12：Stanford Dogs 整图协议与 uncertainty source 决策门
 
 按开题/中期图像级流程选择整图输入，不使用 Stanford 官方 baseline 的 bbox 标注，以免对 hidden/novel 样本引入额外定位信息；外部结果将与官方 bbox 基线分开解释。实现保持纵横比缩放并填充到 224×224、训练随机水平翻转、评估确定性、ImageNet normalization，配方 digest 绑定具体输入规范；合成图像测试通过。Dogs protocol/image-view/recipe/runner/dataset-audit 专项测试 `45 passed`，编译与 diff 检查通过。审计显示 draft roles 完整互斥；但 uncertainty-KD 的 source 尚未冻结：现有默认 learned head 历史上低于 max-softmax teacher-error 基线，而 MC source 缺少独立资格证据且既有下游结果 no-go。完整 recipe 不能留 source 隐式默认，需用户判断此次 Dogs 外部验证是忠实检验现有 head 方法，还是改用 MC uncertainty 方法；在该选择之前不冻结 manifest、不训练。详见 [`stanford_dogs_full_frame_protocol_review_20261212.md`](docs/team_a_representation/stanford_dogs_full_frame_protocol_review_20261212.md)。
+
+### 2026-12-12：Dogs 配方相似风险复审与数据绑定加固
+
+按“20% teacher gate 是否有依据”的问题继续审计 Dogs 四臂方案。除移除该绝对线外，识别并写清三项类似风险：当前 draft 每个 known 类仅 10 张 selection，teacher/student 跨 epoch 在同一集合选最大 accuracy 会有重复试选偏差，故 best selection 只作 pilot checkpoint 选择而非独立泛化证据；95% known coverage 目标尚未规定有限样本 quantile/order-statistic、插值及 ties 规则，sealed evaluator 未实现前不可称评价合同完整；silhouette `K=2..50` 虽继承现有 pipeline 且不读真实 novel K，但命中边界须标记为搜索窗受限。训练超参、增强与双视图 flip-only 也明确为未经 Dogs 验证的 pilot 候选；任务单要求负责人接受前不得开跑。
+
+实现层补强：数据审计新增全图像内容 inventory digest，跨机 fingerprint 绑定相对路径与图像字节并排除机器绝对根目录；训练入口要求执行人本机 audit 与 frozen manifest fingerprint 相符。训练端校验 num_workers 与 recipe 一致，提前校验 teacher recipe，并对非有限训练/selection 标量和 logits fail-closed；teacher/student 运行记录新增 Git revision/dirty 状态、Python/PyTorch/CUDA/device 元数据。更新任务单与合同，清除旧合同中“trainer 尚未实现”、旧测试数字和“evaluation 已冻结”的过时表述。
+
+验证：Python compile 通过；Dogs 专项测试 `68 passed`；`tests/test_uncertainty_kd.py` 与 `tests/test_teacher_uncertainty_alignment.py` 定向回归 `46 passed`；`git diff --check` 通过。首次测试命令误用了仓库不存在的旧测试文件名，未运行测试，随后按实际文件列表重跑并得到以上结果。未读取 Dogs 图像/标签，未做真实 GPU/data-loader smoke，未训练或解封 final evaluation。代码与记录本轮尚待提交推送。

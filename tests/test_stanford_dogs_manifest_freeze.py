@@ -3,9 +3,12 @@ import json
 import pytest
 
 from scripts.freeze_stanford_dogs_manifest import (
-    dataset_fingerprint,
     freeze_manifest,
     sha256_file,
+)
+from novel_discovery.stanford_dogs_fingerprint import (
+    dataset_fingerprint,
+    verify_dataset_fingerprint,
 )
 
 
@@ -18,6 +21,7 @@ def _draft():
             "train_list_mat_sha256": "1" * 64,
             "test_list_mat_sha256": "2" * 64,
             "audit_script_sha256": "3" * 64,
+            "image_content_inventory_sha256": "7" * 64,
         },
         "known_roles": {"records": {
             "train": [{"image": "a/1.jpg"}],
@@ -40,6 +44,7 @@ def _audit():
             "train_list_mat_sha256": "1" * 64,
             "test_list_mat_sha256": "2" * 64,
             "audit_script_sha256": "3" * 64,
+            "image_content_inventory_sha256": "7" * 64,
         },
         "safe_path_hashes": {"train": "4" * 64, "test": "5" * 64},
         "image_count": 8,
@@ -161,3 +166,21 @@ def test_freeze_approval_is_bound_to_the_exact_draft_manifest(tmp_path):
     _write_json(draft_path, draft)
     with pytest.raises(ValueError, match="draft class split"):
         freeze_manifest(draft_path, audit_path, approval_path, tmp_path / "frozen.json")
+
+
+def test_dataset_identity_is_cross_machine_stable_and_content_sensitive(tmp_path):
+    draft = _valid_draft()
+    draft_path = _write_json(tmp_path / "draft.json", draft)
+    audit = _audit()
+    audit_path = _write_json(tmp_path / "audit.json", audit)
+    approval_path = _write_json(tmp_path / "approval.json", _approval(audit_path, draft_path))
+    frozen_path = tmp_path / "frozen.json"
+    freeze_manifest(draft_path, audit_path, approval_path, frozen_path)
+    frozen = json.loads(frozen_path.read_text(encoding="utf-8"))
+
+    other_machine_audit = {**audit, "data_root": "different machine path"}
+    assert verify_dataset_fingerprint(frozen, other_machine_audit) == dataset_fingerprint(audit)
+    changed_data = json.loads(json.dumps(audit))
+    changed_data["source_hashes"]["image_content_inventory_sha256"] = "f" * 64
+    with pytest.raises(ValueError, match="does not match"):
+        verify_dataset_fingerprint(frozen, changed_data)
