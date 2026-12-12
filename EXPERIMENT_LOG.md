@@ -10951,3 +10951,11 @@ CPF-SimGCD 的固定总类别数先验与中期材料的 Auto-K 边界不符，�
 补查 raw official train/test 有 37 组完全相同文件内容，其中 8 组穿过候选 known/novel 边界。当前安全生成器已对训练侧跨类内容冲突整体剔除，并将所有与官方 train 内容重合的 test 文件排除。再直接 hash 当前所有 manifest training role 与 safe final paths：训练角色 11,931 条都属于 safe train，二者精确内容哈希交集为 0。该证据只排除 byte-identical 泄漏，不覆盖视觉近重复。
 
 验证了本机报告的 draft 状态、角色与计数；未生成 frozen manifest、未填许可批准、未训练/推理/解封 final。负责人 pilot 接受决定及 conformal 阈值规则已在上一条日志登记。下一步仍需导师/学校确认数据使用条件，并由 Team C 完成 sealed evaluator 实现与合成测试。
+
+### 2026-12-12：Dogs pilot-B 新 teacher-budget 配置
+
+执行同学报告原 `dogs-four-arm-v1-pilot` 的 teacher 12 epoch 最佳 accuracy checkpoint 为 0.1250，但 selection NLL 4.3206 高于 `log(72)=4.2767`，按预注册 gate 停止；未运行 student/final。为检验“teacher 预算不足”这一独立解释，新增候选协议 `dogs-four-arm-v1-pilot-b`，配置文件为仓库根目录 `STANFORD_DOGS_PILOT_B_CONFIG.json`。
+
+pilot-B 只将 teacher 预算改为 30 epochs；数据 manifest、72/48 split、teacher/student 架构、优化器、损失、student 20 epochs、四个 arms、确定性 teacher logits、MC 4 passes、Auto-K/KMeans 和 sealed 规则保持不变。四个 student arms 全部保留，head uncertainty 的高 ESS 作为诊断，不能看结果后删除对照。代码 recipe/runner 新增显式 `--teacher-epochs` 参数，默认仍为 12；pilot-B 的 teacher 与 student 命令必须统一传 `--teacher-epochs 30`，避免协议漂移。
+
+验证：Dogs recipe/runner 定向测试 `30 passed`，相关脚本 py_compile 通过，JSON 配置可解析。pilot-B 仍是新的探索性 pilot，需负责人批准后再运行；不使用失败 teacher 直接启动 student，不把 pilot-B 与原 12 epoch 结果合并为同一实验。

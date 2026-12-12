@@ -95,7 +95,7 @@ def paired_recipe_diff_summary(arms: dict[str, dict[str, Any]]) -> dict[str, Any
     }
 
 
-def validate_paired_recipe(arms: dict[str, dict[str, Any]]) -> None:
+def validate_paired_recipe(arms: dict[str, dict[str, Any]], *, expected_teacher_epochs: int | None = None) -> None:
     """Reject recipes that could leak labels or confound a KD arm comparison."""
     if set(arms) != ARMS:
         raise ValueError(f"recipe arms must be exactly {sorted(ARMS)}")
@@ -147,13 +147,16 @@ def validate_paired_recipe(arms: dict[str, dict[str, Any]]) -> None:
     if any(int(recipe.get("kd_mc_samples", 0)) != 4 for recipe in arms.values()):
         raise ValueError("all arms must freeze the MC pass budget at 4")
     teacher_recipe = reference["teacher_recipe"]
+    teacher_epochs = int(teacher_recipe.get("epochs", 0))
+    if expected_teacher_epochs is not None and teacher_epochs != int(expected_teacher_epochs):
+        raise ValueError("teacher recipe epoch budget differs from requested protocol")
     expected_teacher_recipe = {
         "fit_role": "teacher_fit",
         "backbone": "resnet34",
         "pretrained": False,
         "image_size": 224,
         "batch_size": 32,
-        "epochs": 12,
+        "epochs": teacher_epochs,
         "optimizer": "AdamW",
         "learning_rate": 1e-3,
         "weight_decay": 1e-4,
@@ -216,7 +219,7 @@ def validate_paired_recipe(arms: dict[str, dict[str, Any]]) -> None:
         raise ValueError("student recipe differs from the pre-registered known-only recipe")
 
 
-def build_paired_recipe_template(manifest_path: str | Path, *, seed: int, teacher_checkpoint: str) -> dict[str, dict[str, Any]]:
+def build_paired_recipe_template(manifest_path: str | Path, *, seed: int, teacher_checkpoint: str, teacher_epochs: int = 12) -> dict[str, dict[str, Any]]:
     """Create a matched candidate recipe from a frozen manifest; never trains."""
     manifest_path = Path(manifest_path)
     payload = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -265,7 +268,7 @@ def build_paired_recipe_template(manifest_path: str | Path, *, seed: int, teache
             "pretrained": False,
             "image_size": 224,
             "batch_size": 32,
-            "epochs": 12,
+            "epochs": int(teacher_epochs),
             "optimizer": "AdamW",
             "learning_rate": 1e-3,
             "weight_decay": 1e-4,

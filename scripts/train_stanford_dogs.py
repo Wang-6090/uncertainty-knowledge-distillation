@@ -243,9 +243,10 @@ def train_teacher(args) -> Path:
     if args.output.exists():
         raise FileExistsError("teacher output already exists; use a new run directory")
     arms = build_paired_recipe_template(
-        args.manifest, seed=args.seed, teacher_checkpoint=str(args.output / "teacher.pt")
+        args.manifest, seed=args.seed, teacher_checkpoint=str(args.output / "teacher.pt"),
+        teacher_epochs=args.teacher_epochs,
     )
-    validate_paired_recipe(arms)
+    validate_paired_recipe(arms, expected_teacher_epochs=args.teacher_epochs)
     _validate_worker_count(args.num_workers, arms["ce"])
     dataset_binding = _verify_audit_binding(args.manifest, args.audit_report)
     _seed_everything(args.seed)
@@ -268,7 +269,7 @@ def train_teacher(args) -> Path:
     best_state = None
     best_metrics = None
     history = []
-    for epoch in range(12):
+    for epoch in range(args.teacher_epochs):
         train_stats = train_one_epoch_teacher(
             model,
             train_loader,
@@ -328,9 +329,10 @@ def train_student_arm(args) -> Path:
         raise FileExistsError("student output already exists; use a new run directory")
     dataset_binding = _verify_audit_binding(args.manifest, args.audit_report)
     arms = build_paired_recipe_template(
-        args.manifest, seed=args.seed, teacher_checkpoint=str(args.teacher_checkpoint)
+        args.manifest, seed=args.seed, teacher_checkpoint=str(args.teacher_checkpoint),
+        teacher_epochs=args.teacher_epochs,
     )
-    validate_paired_recipe(arms)
+    validate_paired_recipe(arms, expected_teacher_epochs=args.teacher_epochs)
     recipe = arms[args.arm]
     _validate_worker_count(args.num_workers, recipe)
     teacher_blob = torch.load(args.teacher_checkpoint, map_location="cpu", weights_only=False)
@@ -468,6 +470,7 @@ def main() -> None:
     parser.add_argument("--audit-report", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--seed", type=int, required=True)
+    parser.add_argument("--teacher-epochs", type=int, default=12)
     parser.add_argument("--device", default="auto")
     parser.add_argument("--num-workers", type=int, default=0)
     parser.add_argument(

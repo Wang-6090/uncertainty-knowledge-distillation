@@ -58,6 +58,14 @@ def _arms():
 def test_paired_recipe_accepts_only_matched_sealed_auto_k_arms():
     arms = _arms()
     validate_paired_recipe(arms)
+
+
+def test_pilot_b_teacher_budget_is_explicitly_bound_to_all_arms():
+    arms = _arms()
+    for arm in arms.values():
+        arm["teacher_recipe"]["epochs"] = 30
+    validate_paired_recipe(arms, expected_teacher_epochs=30)
+    assert {arm["teacher_recipe"]["epochs"] for arm in arms.values()} == {30}
     assert set(arms) == {
         "ce", "standard_kd", "head_uncertainty_kd", "mc_epistemic_kd"
     }
