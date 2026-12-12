@@ -159,6 +159,10 @@ python scripts/train_stanford_dogs.py student \
 ## 当前交付状态
 
 - 已有训练入口、teacher sanity gate/checkpoint pairing 校验、四臂 recipe validator、known-only selection 指标和候选 Auto-K evaluation contract；本轮 Dogs 专项测试 **68 passed**，KD/uncertainty 定向回归 **46 passed**。前者不覆盖真实图像/GPU训练，也不代表 evaluation runner 已完成。
-- 训练 runner 尚未在真实 Dogs 图像或 GPU 上完成 smoke/训练。
-- 当前 manifest 仍为 draft；数据使用条件确认、负责人填写正式 manifest 审批记录、真实数据 view-diversity smoke 以及 Team C sealed evaluation runner 均待完成。负责人已接受 flip-only 和当前超参用于 pilot，但该决定不替代数据使用确认或 manifest 冻结；训练前还必须用本机完整图像 inventory audit 与冻结指纹匹配。
-- 本任务单是给组员拆分下一阶段工作的操作规格，不构成 final evaluation 解封或自动启动训练授权。验证过的代码与文档已发布到指定分支；数据图片和逐图 manifest 未上传。
+- 负责人已确认数据使用符合学校/项目要求，并批准当前 recipe 与 flip-only 仅用于 pilot。已在负责人本机生成 frozen manifest：SHA-256 `AED0C44FEE00543CBBDECF70D65E247999BFFF2141C62E5E67D96AC6E61EA00A`；本机数据 fingerprint 为 `E0703082805AE88F8064F013832BB41B058B1E724B3A4BAD8DCA78FDBE1DB4C1`。审批 JSON、audit、draft 和 frozen manifest 均未上传 Git。
+- 本机 frozen manifest 的 fingerprint 校验与 read-only protocol preflight 通过；100 张 hidden training-role 图像的 view smoke 输入均为 `3×224×224`，49 对双视图完全相同，和 flip-only 机制相符。尚未做真实 GPU 前后向、真实训练 batch smoke 或任何训练。
+- **组员开工前的负责人动作：**将本单代码 commit SHA `7d4c32727aa115f56a8860c813a932d2c6dca102` 定为共同 protocol release；通过受控方式把该 frozen manifest 交给执行人（不得推送逐图 manifest 到 Git），并要求每位执行人在自己获准的数据副本上重跑 audit，确认 fingerprint 完全一致。否则组员只有代码，没有角色清单，不能运行。
+- **Team B：**在共同 release 与 frozen manifest 到位后，先运行真实数据 loader/GPU smoke，再按 teacher recipe 做 pilot teacher fit；提交逐 epoch known-only selection 指标、gate 子项、类别覆盖诊断、checkpoint/hash、环境和失败记录。gate 失败则停止，不启动 student 四臂。
+- **Team C：**在 final role 解封前实现独立 sealed evaluator；按已批准 split-conformal 95% pooled coverage 规则处理 `1-max_softmax` 阈值和 ties，固定 Auto-K/KMeans 流程；补充 synthetic 边界/ties 测试、标签隔离审计和仅汇总输出检查。交付经审计的代码 commit/hash，不读取 final labels 做开发调参。
+- **Team A/负责人：**维护配对 recipe 与 student runner；Team B gate 和 smoke 通过后，按同 seed、同 teacher 跑四个 student arms，保存配方与训练记录。四臂训练结果冻结且 Team C evaluator 审计通过后，负责人再安排一次 sealed final evaluation。
+- 当前 frozen manifest 只在负责人本机；训练和 final evaluation 均未开始。完成上述受控交接与 smoke 前，不启动长训练或解封 final。

@@ -57,9 +57,10 @@ Teacher 只设最低限度的 known-only sanity gate：selection accuracy 高于
 ## 现有代码状态与交接边界
 
 - 已有：manifest-gated role loader、known/hidden pipeline batch adapter、hidden label isolation、full-frame transform、四臂 candidate recipe validator、KD logits/weight source 解耦和 MC RNG 隔离、dry-run arm-diff summary。
-- 尚待实现/验证：真实 GPU 合成前后向 smoke、真实训练数据短 batch smoke、完整 GPU smoke/resume；独立 Dogs sealed Auto-K evaluation runner；正式执行前冻结 manifest 和 recipe。独立 Dogs teacher/student runner 已实现并有脚本级拒绝路径测试，但尚未在真实 Dogs 数据或 GPU 上验证。
-- Team B 可承接 teacher fit/known-only 质量报告；Team C 可承接冻结 checkpoint 的 Auto-K evaluation runner 与标签隔离审计；Team A 维护四臂配方、学生训练实现和 treatment 归因。任何人均不应在任务单冻结前单独启动正式训练。
+- 已完成：负责人确认本项目 pilot 使用条件，批准 pilot recipe；本机 frozen manifest 已生成且 fingerprint 与本机 audit 匹配，read-only protocol preflight 通过；真实图像 flip-only view smoke 完成。Frozen manifest SHA-256 为 `AED0C44FEE00543CBBDECF70D65E247999BFFF2141C62E5E67D96AC6E61EA00A`，但文件只在负责人本机，须受控分发给执行人。
+- 尚待实现/验证：真实 GPU 合成前后向 smoke、真实训练数据 batch/GPU smoke、独立 Dogs sealed Auto-K evaluation runner。Dogs teacher/student runner 已实现且通过 synthetic 测试，尚未真实训练。
+- Team B 承接真实 loader/GPU smoke 后的 teacher pilot 和 known-only 质量报告；gate 失败立即停止。Team C 承接 evaluator、conformal threshold/ties 测试和标签隔离审计；不得在训练/配置冻结前读取 final role。Team A/负责人维护 paired recipe，并在 B gate 通过后运行四臂 student pilot、归因和总协调。
 
 ## 当前状态
 
-本文件是准备与交接草案，不是训练授权表或已冻结 manifest。若开始正式实验，执行人须先把最终 manifest/recipe digest 写入 run ledger，并从新 run-id 启动。代码与本地数据工作区仍未推送。
+本文件是 pilot 执行交接单。真实训练仍须等负责人向执行人受控分发 frozen manifest、共同确认 release SHA，并完成真实 GPU/loader smoke；每个 run 绑定 manifest/recipe digest 并使用新 run-id。图片、逐图 manifest、审批 JSON 与 audit 不进入 Git。
