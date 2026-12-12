@@ -42,17 +42,19 @@ git status --short
 
 ### Frozen manifest
 
-由负责人**私下发送加密压缩包**，其中只放 frozen manifest：
+由负责人**私下发送加缩包**，其中只放 frozen manifest：
 
 `frozen_20261212_dogs_four_arm_v1_pilot.json`
 
-压缩包密码通过另一种渠道发送。不要把 manifest 或图片上传到公开 GitHub；不要把图片、annotation、审批记录、audit report 或 checkpoint 放进这个压缩包。执行同学解压后，将 manifest 路径作为命令参数传入。
+不要把 manifest 或图片上传到公开 GitHub；不要把图片、annotation、审批记录、audit report 或 checkpoint 放进这个压缩包。执行同学解压后，将 manifest 路径作为命令参数传入。
 
 ### Dogs 数据
 
 执行同学从 [Stanford Dogs 官方数据页](https://vision.stanford.edu/aditya86/ImageNetDogs/main.html) 获取 `images.tar`、`annotation.tar` 和 `lists.tar`，在自己的实验环境解压。无需下载预计算特征文件 `train_data.mat` / `test_data.mat`。数据目录应包含 `images/Images`、`annotation/Annotation` 和 `lists`。
 
-图片和标注不由负责人打包发送，不进 GitHub。目录位置由执行同学自行决定，通过 `<DATA_ROOT>` 参数传入。
+负责人已准备好相关数据集压缩包，通过**私下发送压缩包**获得相应数据集！！
+
+目录位置由执行同学自行决定，通过 `<DATA_ROOT>` 参数传入。
 
 ## 4. 按阶段完成任务
 
