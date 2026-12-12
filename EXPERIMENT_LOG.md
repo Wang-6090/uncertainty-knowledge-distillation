@@ -10871,3 +10871,7 @@ CPF-SimGCD 的固定总类别数先验与中期材料的 Auto-K 边界不符，�
 ### 2026-12-12：Oxford-IIIT Pet 外部候选快速复核
 
 为比较是否有比 Stanford Dogs 条款更清楚的细粒度替代源，核对 Oxford-IIIT Pet 官方页及归档端点。官方页列出 37 类、约 200 张/类、品种/头部 ROI/trimap 标注，并声明数据集按 CC BY-SA 4.0 提供研究/商业下载，同时说明原始图像版权归图片所有者；images/annotations 官方端点 HEAD 返回 `791,918,971` 与 `19,173,078` bytes。它未被官方页描述为 ImageNet 子集，但不能据此证明无 ImageNet 重复。与 Dogs 相比，Oxford 类别更少且混合猫/狗，需 species-stratified 类划分以避免聚类只按物种分开；Dogs 则类别更多、全是犬种，但官方图片许可仍不清楚。暂不替换 Dogs 或下载；记录为条件性备选。只做网页/HEAD 核验，没有下载、建 split、训练或推理。详见 [`stanford_dogs_vs_oxford_pets_candidate_review_20261212.md`](docs/team_a_representation/stanford_dogs_vs_oxford_pets_candidate_review_20261212.md)。
+
+### 2026-12-12：Stanford Dogs draft manifest 本地刷新
+
+用户表示 Dogs“应该可以使用”，据此继续非破坏性准备本地候选协议；官方许可来源仍未闭合，故状态保留 draft。用更新后的审计器生成新 manifest/audit，未覆盖旧版、未加入 Git。新清单通过 `validate_training_manifest`；partition digest 与旧 draft 相同，safe train/test 为 `11,931/8,523`，known/novel 为 `72/48`，teacher fit/selection/calibration/student labeled/hidden 行数为 `5,732/720/720/2,858/7,633`；hidden 和 final roles 均为 paths-only，终测路径与训练角色互斥。未训练、推理或用终测标签选择协议。详见 [`stanford_dogs_manifest_draft_refresh_20261212.md`](docs/team_a_representation/stanford_dogs_manifest_draft_refresh_20261212.md)。
