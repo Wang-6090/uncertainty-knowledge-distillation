@@ -8,7 +8,16 @@ from torch.nn import functional as F
 from .uncertainty_kd import (
     feature_distillation_loss as _feature_distillation_loss,
     kl_distillation_loss,
+    quality_aware_kl_loss,
+    confidence_target_repair_kl_loss as _confidence_target_repair_kl_loss,
+    uncertainty_error_repair_kl_loss as _uncertainty_error_repair_kl_loss,
+    uncertainty_target_repair_kl_loss as _uncertainty_target_repair_kl_loss,
+    semantic_representation_distillation_loss,
+    class_holdout_support_margin_loss as _class_holdout_support_margin_loss,
+    selective_kl_loss as _selective_kl_loss,
+    teacher_quality_weights as _teacher_quality_weights,
     uncertainty_calibration_loss,
+    uncertainty_decoupled_kl_loss,
     uncertainty_weights as _uncertainty_weights,
 )
 
@@ -64,6 +73,120 @@ def uncertainty_weights(
 
 def classification_loss(logits: torch.Tensor, labels: torch.Tensor) -> torch.Tensor:
     return F.cross_entropy(logits, labels)
+
+
+def mixup_classification_loss(
+    logits: torch.Tensor,
+    labels_a: torch.Tensor,
+    labels_b: torch.Tensor,
+    coefficient: float,
+) -> torch.Tensor:
+    """Cross entropy for a convex mixture of two hard-label targets."""
+    if logits.ndim != 2 or labels_a.shape != (logits.size(0),) or labels_b.shape != labels_a.shape:
+        raise ValueError("MixUp logits and labels must have shapes [N,K], [N], [N]")
+    coefficient = float(coefficient)
+    if not math.isfinite(coefficient) or not 0.0 <= coefficient <= 1.0:
+        raise ValueError("MixUp coefficient must be finite and in [0, 1]")
+    return (
+        coefficient * F.cross_entropy(logits, labels_a)
+        + (1.0 - coefficient) * F.cross_entropy(logits, labels_b)
+    )
+
+
+def mixup_confidence_uncertainty_loss(
+    uncertainty: torch.Tensor,
+    logits: torch.Tensor,
+    labels_a: torch.Tensor,
+    labels_b: torch.Tensor,
+    coefficient: float,
+) -> torch.Tensor:
+    """Calibrate uncertainty to expected true-label confidence under MixUp."""
+    if logits.ndim != 2 or uncertainty.shape != (logits.size(0),):
+        raise ValueError("MixUp uncertainty/logits must have shapes [N], [N,K]")
+    if labels_a.shape != (logits.size(0),) or labels_b.shape != labels_a.shape:
+        raise ValueError("MixUp labels must both have shape [N]")
+    coefficient = float(coefficient)
+    if not math.isfinite(coefficient) or not 0.0 <= coefficient <= 1.0:
+        raise ValueError("MixUp coefficient must be finite and in [0, 1]")
+    probabilities = logits.softmax(dim=-1)
+    confidence_a = probabilities.gather(1, labels_a.unsqueeze(1)).squeeze(1)
+    confidence_b = probabilities.gather(1, labels_b.unsqueeze(1)).squeeze(1)
+    target_uncertainty = (
+        1.0 - coefficient * confidence_a - (1.0 - coefficient) * confidence_b
+    ).detach()
+    return F.mse_loss(uncertainty, target_uncertainty)
+
+
+def sample_episode_pseudo_novel_mask(
+    labels: torch.Tensor,
+    holdout_fraction: float = 0.25,
+    generator: torch.Generator | None = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Hold out complete known classes as pseudo-novel query samples.
+
+    The labels are the ordinary known-class indices from the current batch.
+    This helper never creates labels outside that known set: it only returns a
+    batch mask and the selected class indices.  It is intended for an
+    episode-style rejection objective where the held-out classes are novel
+    relative to the episode support, while the main classifier still trains on
+    the original labels.
+    """
+    if labels.ndim != 1:
+        raise ValueError("labels must be a 1-D tensor")
+    fraction = float(holdout_fraction)
+    if not 0.0 < fraction < 1.0:
+        raise ValueError("holdout_fraction must be in (0, 1)")
+    mask = torch.zeros_like(labels, dtype=torch.bool)
+    valid = labels >= 0
+    classes = torch.unique(labels[valid], sorted=True)
+    if classes.numel() < 2:
+        return mask, classes.new_empty((0,))
+    holdout_count = max(1, int(math.ceil(classes.numel() * fraction)))
+    holdout_count = min(holdout_count, int(classes.numel()) - 1)
+    # Use an explicit CPU generator when paired training supplies one, so
+    # episode sampling does not consume the augmentation/dropout RNG stream.
+    if generator is None:
+        order = torch.randperm(classes.numel(), device=classes.device)
+    else:
+        order = torch.randperm(classes.numel(), device="cpu", generator=generator)
+        order = order.to(device=classes.device)
+    held_out_classes = classes[order[:holdout_count]]
+    mask = torch.isin(labels, held_out_classes) & valid
+    return mask, held_out_classes
+
+
+def episode_pseudo_novel_rejection_loss(
+    rejection_logits: torch.Tensor,
+    uncertainty: torch.Tensor,
+    pseudo_novel_mask: torch.Tensor,
+    uncertainty_weight: float = 1.0,
+) -> torch.Tensor:
+    """Train held-out episode classes as novel in the rejection branch only.
+
+    Pseudo-novel samples receive a uniform known-class distribution target and
+    an uncertainty target of one.  Samples outside the mask contribute zero;
+    the caller keeps their ordinary known-class rejection supervision.  The
+    objective uses no unknown/test labels and is intentionally separate from
+    the main classification loss.
+    """
+    if rejection_logits.ndim != 2 or uncertainty.ndim != 1:
+        raise ValueError("rejection logits must be [N,K] and uncertainty [N]")
+    if rejection_logits.size(0) != uncertainty.size(0):
+        raise ValueError("rejection logits and uncertainty must have matching rows")
+    if pseudo_novel_mask.ndim != 1 or pseudo_novel_mask.numel() != rejection_logits.size(0):
+        raise ValueError("pseudo_novel_mask must contain one value per sample")
+    if float(uncertainty_weight) < 0.0:
+        raise ValueError("uncertainty_weight must be non-negative")
+    mask = pseudo_novel_mask.to(device=rejection_logits.device, dtype=torch.bool)
+    if not mask.any():
+        return rejection_logits.sum() * 0.0
+    selected_logits = rejection_logits[mask]
+    uniform_target_loss = -F.log_softmax(selected_logits, dim=-1).mean(dim=-1).mean()
+    selected_uncertainty = uncertainty[mask].clamp(1e-6, 1.0 - 1e-6)
+    uncertainty_target_loss = F.binary_cross_entropy(
+        selected_uncertainty, torch.ones_like(selected_uncertainty)
+    )
+    return uniform_target_loss + float(uncertainty_weight) * uncertainty_target_loss
 
 
 def feature_cross_covariance_loss(
@@ -168,6 +291,145 @@ def distillation_loss(
         uncertainty_weight_mode=uncertainty_weight_mode,
         uncertainty_weight_min=uncertainty_weight_min,
         uncertainty_weight_max=uncertainty_weight_max,
+    )
+
+
+def semantic_representation_distillation(
+    student_features: torch.Tensor,
+    teacher_logits: torch.Tensor,
+    teacher_classifier_weight: torch.Tensor,
+    teacher_classifier_bias: torch.Tensor | None = None,
+    temperature: float = 2.0,
+) -> torch.Tensor:
+    return semantic_representation_distillation_loss(
+        student_features,
+        teacher_logits,
+        teacher_classifier_weight,
+        teacher_classifier_bias,
+        temperature=temperature,
+    )
+
+
+def class_holdout_support_margin(
+    student_features: torch.Tensor,
+    labels: torch.Tensor,
+    holdout_fraction: float = 0.25,
+    margin: float = 0.2,
+) -> tuple[torch.Tensor, float]:
+    return _class_holdout_support_margin_loss(
+        student_features,
+        labels,
+        holdout_fraction=holdout_fraction,
+        margin=margin,
+    )
+
+
+def quality_aware_distillation_loss(
+    student_logits: torch.Tensor,
+    teacher_logits: torch.Tensor,
+    labels: torch.Tensor,
+    temperature: float = 2.0,
+    quality_floor: float = 0.25,
+    quality_power: float = 1.0,
+    quality_weight_mode: str = "mean_normalized",
+) -> torch.Tensor:
+    return quality_aware_kl_loss(
+        student_logits,
+        teacher_logits,
+        labels,
+        temperature=temperature,
+        quality_floor=quality_floor,
+        quality_power=quality_power,
+        quality_weight_mode=quality_weight_mode,
+    )
+
+
+def confidence_target_repair_distillation_loss(
+    student_logits: torch.Tensor,
+    teacher_logits: torch.Tensor,
+    labels: torch.Tensor,
+    temperature: float = 2.0,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    return _confidence_target_repair_kl_loss(
+        student_logits,
+        teacher_logits,
+        labels,
+        temperature=temperature,
+    )
+
+
+def uncertainty_target_repair_distillation_loss(
+    student_logits: torch.Tensor,
+    teacher_logits: torch.Tensor,
+    labels: torch.Tensor,
+    teacher_uncertainty: torch.Tensor,
+    temperature: float = 2.0,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    return _uncertainty_target_repair_kl_loss(
+        student_logits,
+        teacher_logits,
+        labels,
+        teacher_uncertainty,
+        temperature=temperature,
+    )
+
+
+def uncertainty_error_repair_distillation_loss(
+    student_logits: torch.Tensor,
+    teacher_logits: torch.Tensor,
+    labels: torch.Tensor,
+    teacher_uncertainty: torch.Tensor,
+    temperature: float = 2.0,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    return _uncertainty_error_repair_kl_loss(
+        student_logits,
+        teacher_logits,
+        labels,
+        teacher_uncertainty,
+        temperature=temperature,
+    )
+
+
+def selective_distillation_loss(
+    student_logits: torch.Tensor,
+    teacher_logits: torch.Tensor,
+    labels: torch.Tensor,
+    temperature: float = 2.0,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    return _selective_kl_loss(
+        student_logits, teacher_logits, labels, temperature=temperature
+    )
+
+
+def teacher_quality_weights(
+    teacher_logits: torch.Tensor,
+    labels: torch.Tensor,
+    floor: float = 0.25,
+    power: float = 1.0,
+    mode: str = "mean_normalized",
+) -> torch.Tensor:
+    return _teacher_quality_weights(
+        teacher_logits, labels, floor=floor, power=power, mode=mode
+    )
+
+
+def uncertainty_decoupled_distillation_loss(
+    student_logits: torch.Tensor,
+    teacher_logits: torch.Tensor,
+    labels: torch.Tensor,
+    teacher_uncertainty: torch.Tensor | None = None,
+    temperature: float = 2.0,
+    uncertainty_weight_mode: str = "mean_normalized",
+    return_components: bool = False,
+) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    return uncertainty_decoupled_kl_loss(
+        student_logits,
+        teacher_logits,
+        labels,
+        teacher_uncertainty,
+        temperature=temperature,
+        uncertainty_weight_mode=uncertainty_weight_mode,
+        return_components=return_components,
     )
 
 
@@ -335,6 +597,67 @@ def feature_distillation_loss(
         uncertainty_weight_min=uncertainty_weight_min,
         uncertainty_weight_max=uncertainty_weight_max,
     )
+
+
+def relational_distance_distillation_loss(
+    student_features: torch.Tensor,
+    teacher_features: torch.Tensor,
+    eps: float = 1e-6,
+) -> torch.Tensor:
+    """Match normalized within-batch pairwise distances to a frozen teacher.
+
+    Unlike per-example projection KD, this transfers relative geometry between
+    examples. Features are L2-normalized first; each distance matrix is then
+    normalized by its own mean off-diagonal distance to remove arbitrary scale.
+    The teacher target is detached, and only the upper triangle is supervised.
+    """
+    if student_features.ndim != 2 or teacher_features.ndim != 2:
+        raise ValueError("student and teacher features must be 2-D")
+    if student_features.shape[0] != teacher_features.shape[0]:
+        raise ValueError("student and teacher batches must have matching lengths")
+    if student_features.shape[0] < 2:
+        return student_features.sum() * 0.0
+
+    student = F.normalize(student_features.float(), dim=1, eps=eps)
+    teacher = F.normalize(teacher_features.detach().float(), dim=1, eps=eps)
+    student_dist = torch.cdist(student, student, p=2)
+    teacher_dist = torch.cdist(teacher, teacher, p=2)
+    upper = torch.triu_indices(
+        student.size(0), student.size(0), offset=1, device=student.device
+    )
+    student_values = student_dist[upper[0], upper[1]]
+    teacher_values = teacher_dist[upper[0], upper[1]]
+    student_values = student_values / student_values.mean().clamp_min(eps)
+    teacher_values = teacher_values / teacher_values.mean().clamp_min(eps)
+    return F.smooth_l1_loss(student_values, teacher_values)
+
+
+def confidence_gated_relational_distance_distillation_loss(
+    student_features: torch.Tensor,
+    teacher_features: torch.Tensor,
+    teacher_logits: torch.Tensor,
+    drop_quantile: float = 0.25,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Match relational geometry on the teacher's most confident samples.
+
+    The gate is computed from detached teacher logits only.  The returned
+    fraction is detached diagnostic data and is not part of the objective.
+    At least two samples are retained so a small batch still has a finite,
+    differentiable loss.
+    """
+    if teacher_logits.ndim != 2 or teacher_logits.size(0) != student_features.size(0):
+        raise ValueError("teacher_logits must be [N,C] and align with feature batches")
+    if not 0.0 <= float(drop_quantile) < 1.0:
+        raise ValueError("drop_quantile must be in [0, 1)")
+    confidence = teacher_logits.detach().float().softmax(dim=-1).amax(dim=-1)
+    keep = confidence >= torch.quantile(confidence, float(drop_quantile))
+    if int(keep.sum().item()) < 2:
+        keep = torch.zeros_like(keep, dtype=torch.bool)
+        keep[torch.topk(confidence, k=min(2, confidence.numel())).indices] = True
+    loss = relational_distance_distillation_loss(
+        student_features[keep], teacher_features[keep]
+    )
+    return loss, keep.float().mean().detach()
 
 
 def supervised_contrastive_loss(features: torch.Tensor, labels: torch.Tensor, temperature: float = 0.2) -> torch.Tensor:
@@ -598,6 +921,97 @@ def unknown_feature_margin_loss(
     if denominator <= 0:
         return per_sample.sum() * 0.0
     return (per_sample * weight).sum() / denominator
+
+
+def centered_feature_distillation_loss(
+    student_features: torch.Tensor,
+    teacher_features: torch.Tensor,
+    labels: torch.Tensor,
+) -> torch.Tensor:
+    """Match within-class feature directions after removing batch class centers.
+
+    The ordinary feature KD term aligns each example to the teacher in the
+    absolute feature space.  This variant transfers only the labelled
+    within-class geometry: for every class represented at least twice in the
+    batch, subtract that class's batch mean from both teacher and student
+    features and minimize the cosine distance of the centered vectors.  The
+    teacher path is fully detached.  Singleton classes are skipped because a
+    one-sample batch cannot define a within-class direction.
+
+    This is an opt-in classification-representation objective.  It does not
+    consume discovery-pool or unknown labels and is intentionally separate
+    from uncertainty weighting, rejection losses, and downstream clustering.
+    """
+    if student_features.ndim != 2 or teacher_features.ndim != 2:
+        raise ValueError("student and teacher features must be 2-D")
+    if student_features.shape != teacher_features.shape:
+        raise ValueError("student and teacher features must have matching shapes")
+    if labels.shape != (student_features.size(0),):
+        raise ValueError("labels must have shape [batch_size]")
+    if student_features.size(0) == 0:
+        return student_features.sum() * 0.0
+
+    labels = labels.to(device=student_features.device, dtype=torch.long)
+    valid = labels >= 0
+    losses = []
+    teacher = teacher_features.detach()
+    for class_label in torch.unique(labels[valid], sorted=True):
+        mask = valid & labels.eq(class_label)
+        if int(mask.sum().item()) < 2:
+            continue
+        student_centered = student_features[mask] - student_features[mask].mean(
+            dim=0, keepdim=True
+        )
+        teacher_centered = teacher[mask] - teacher[mask].mean(
+            dim=0, keepdim=True
+        )
+        student_centered = F.normalize(student_centered, dim=-1)
+        teacher_centered = F.normalize(teacher_centered, dim=-1)
+        losses.append(1.0 - F.cosine_similarity(student_centered, teacher_centered, dim=-1))
+    if not losses:
+        return student_features.sum() * 0.0
+    return torch.cat(losses, dim=0).mean()
+
+
+def class_center_feature_distillation_loss(
+    student_features: torch.Tensor,
+    teacher_features: torch.Tensor,
+    labels: torch.Tensor,
+) -> torch.Tensor:
+    """Align labelled class-center directions between student and teacher.
+
+    This transfers between-class geometry without forcing each student sample
+    to reproduce teacher-specific within-class variation.  Only valid known
+    labels are used; teacher features and class means are detached.
+    """
+    if student_features.ndim != 2 or teacher_features.ndim != 2:
+        raise ValueError("student_features and teacher_features must be 2-D")
+    if student_features.shape != teacher_features.shape:
+        raise ValueError("student_features and teacher_features must match")
+    if labels.shape != (student_features.size(0),):
+        raise ValueError("labels must have shape [batch_size]")
+    if student_features.size(0) == 0:
+        return student_features.sum() * 0.0
+
+    labels = labels.to(device=student_features.device, dtype=torch.long)
+    valid = labels >= 0
+    teacher = teacher_features.detach()
+    losses = []
+    for class_label in torch.unique(labels[valid], sorted=True):
+        mask = valid & labels.eq(class_label)
+        student_center = student_features[mask].mean(dim=0)
+        teacher_center = teacher[mask].mean(dim=0)
+        losses.append(
+            1.0
+            - F.cosine_similarity(
+                student_center.unsqueeze(0),
+                teacher_center.unsqueeze(0),
+                dim=-1,
+            ).squeeze(0)
+        )
+    if not losses:
+        return student_features.sum() * 0.0
+    return torch.stack(losses).mean()
 
 
 def pu_unknown_feature_margin_loss(
@@ -1528,6 +1942,22 @@ def discovery_consistency_loss(
     ).mean()
 
 
+def classification_view_consistency_loss(
+    first_features: torch.Tensor,
+    second_features: torch.Tensor,
+) -> torch.Tensor:
+    """Align two known-sample augmentations in the shared feature space."""
+    if first_features.shape != second_features.shape:
+        raise ValueError("classification view features must have the same shape")
+    if first_features.ndim != 2:
+        raise ValueError("classification view features must have shape [batch, dim]")
+    if first_features.numel() == 0:
+        return first_features.sum() * 0.0
+    return 1.0 - F.cosine_similarity(
+        first_features, second_features, dim=-1
+    ).mean()
+
+
 def discovery_scalar_consistency_loss(
     first_score: torch.Tensor,
     second_score: torch.Tensor,
@@ -1538,6 +1968,62 @@ def discovery_scalar_consistency_loss(
     first_score = first_score.reshape(-1)
     second_score = second_score.reshape(-1)
     return F.smooth_l1_loss(first_score, second_score)
+
+
+def discovery_pairwise_rank_consistency_loss(
+    first_score: torch.Tensor,
+    second_score: torch.Tensor,
+    sample_mask: torch.Tensor | None = None,
+    min_gap: float = 0.05,
+    max_pairs: int = 2048,
+) -> torch.Tensor:
+    """Preserve within-batch risk ordering across two augmented views.
+
+    The first view supplies a detached ordering target for the second view,
+    and vice versa. Near-tied pairs are ignored because their ordering is not
+    reliable enough to supervise. This constrains relative risk ranking
+    without forcing the two views to have identical absolute scores.
+    """
+    first = first_score.reshape(-1)
+    second = second_score.reshape(-1)
+    if sample_mask is not None:
+        mask = sample_mask.reshape(-1).bool()
+        if mask.numel() != first.numel():
+            raise ValueError("sample_mask must match score batch size")
+        first = first[mask]
+        second = second[mask]
+    if first.numel() < 2:
+        return first_score.new_tensor(0.0)
+
+    pair_rows, pair_cols = torch.triu_indices(
+        first.numel(), first.numel(), offset=1, device=first.device
+    )
+    if pair_rows.numel() > int(max_pairs):
+        keep = torch.linspace(
+            0,
+            pair_rows.numel() - 1,
+            steps=int(max_pairs),
+            device=first.device,
+        ).round().long()
+        pair_rows = pair_rows[keep]
+        pair_cols = pair_cols[keep]
+
+    first_delta = first[pair_rows] - first[pair_cols]
+    second_delta = second[pair_rows] - second[pair_cols]
+    margin = float(min_gap)
+    first_active = first_delta.detach().abs() >= margin
+    second_active = second_delta.detach().abs() >= margin
+    first_target = first_delta.detach().sign()
+    second_target = second_delta.detach().sign()
+    second_loss = F.relu(margin - first_target * second_delta)
+    first_loss = F.relu(margin - second_target * first_delta)
+    active_count = first_active.sum() + second_active.sum()
+    if int(active_count.item()) == 0:
+        return first_score.new_tensor(0.0)
+    return (
+        (second_loss * first_active.float()).sum()
+        + (first_loss * second_active.float()).sum()
+    ) / active_count.float()
 
 
 def discovery_contrastive_loss(

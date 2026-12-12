@@ -1,0 +1,90 @@
+{
+  "purpose": "registered known-only MixUp teacher quality gate",
+  "seed": 2186,
+  "split_path": "D:\\dachuang\\splits\\semantic_hard\\seed2186\\cifar100_60_40_semantic_hard.json",
+  "split_sha256": "5D74903D6FEE5F57950CB65D0A3AEA6F3D8EC1F4E71B3A1D3414CEC940B285E4",
+  "known_validation_samples": 3000,
+  "unknown_test_dataset_constructed": false,
+  "unknown_test_examples_iterated": false,
+  "student_trained": false,
+  "known_validation_used_for_training_or_tuning": false,
+  "mixup_epoch_coefficient_means": [
+    0.5250594402092975,
+    0.46230035300159655,
+    0.47475465249562976,
+    0.4777052721724443,
+    0.4649001589070076,
+    0.46224931497698935,
+    0.48810038704106845,
+    0.485488415455701,
+    0.5170265941888847,
+    0.4903522710741739,
+    0.5211733524076133,
+    0.4722635776082969,
+    0.5062728225164138,
+    0.48321964930164163,
+    0.489039645949615
+  ],
+  "metrics": {
+    "control": {
+      "samples": 3000,
+      "accuracy": 0.6516666666666666,
+      "nll": 1.4946101277922808,
+      "brier": 0.5056985034684702,
+      "ece15": 0.14871851725508317,
+      "geometry": {
+        "samples": 3000,
+        "raw_feature_norm_mean": 20.640895233154296,
+        "raw_feature_norm_std": 18.16885224108018,
+        "raw_feature_norm_q05_q50_q95": [
+          14.914207983016968,
+          18.868891716003418,
+          25.831867218017575
+        ],
+        "normalized_within_cosine_distance_mean": 0.18998546515733195,
+        "normalized_within_cosine_distance_q95": 0.346624498440061,
+        "normalized_nearest_center_cosine_distance_mean": 0.135744222449286,
+        "normalized_center_margin": -0.05424124270804595,
+        "normalized_between_total_scatter_ratio": 0.4052211953770856
+      }
+    },
+    "mixup": {
+      "samples": 3000,
+      "accuracy": 0.6333333333333333,
+      "nll": 1.425637718997042,
+      "brier": 0.4963730592436846,
+      "ece15": 0.03869941098332984,
+      "geometry": {
+        "samples": 3000,
+        "raw_feature_norm_mean": 12.903159248034159,
+        "raw_feature_norm_std": 2.691812181119609,
+        "raw_feature_norm_q05_q50_q95": [
+          10.762149333953857,
+          12.534646987915039,
+          15.12720932960509
+        ],
+        "normalized_within_cosine_distance_mean": 0.21246231333852278,
+        "normalized_within_cosine_distance_q95": 0.3803217723336955,
+        "normalized_nearest_center_cosine_distance_mean": 0.1694728189060675,
+        "normalized_center_margin": -0.04298949443245528,
+        "normalized_between_total_scatter_ratio": 0.36792565807055677
+      }
+    }
+  },
+  "mixup_minus_control": {
+    "accuracy": -0.018333333333333313,
+    "nll": -0.0689724087952388,
+    "brier": -0.00932544422478565,
+    "ece15": -0.11001910627175333,
+    "normalized_within_cosine_distance_mean": 0.022476848181190834,
+    "normalized_between_total_scatter_ratio": -0.03729553730652885
+  },
+  "promotion_gate": {
+    "accuracy_at_least_plus_1pp": false,
+    "nll_not_more_than_plus_0_02": true,
+    "within_geometry_not_regressed_over_0_02": false,
+    "between_total_scatter_not_regressed_over_0_02": false,
+    "provenance_passed": true
+  },
+  "promote_to_student_transfer": false
+}

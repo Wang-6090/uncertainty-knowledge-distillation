@@ -1,0 +1,94 @@
+{
+  "device": "NVIDIA GeForce RTX 5060 Laptop GPU",
+  "diagnostic_only": true,
+  "final_evaluation_accessed": false,
+  "hidden_pool_constructed": false,
+  "interpretation_limit": "Descriptive diagnostics computed on the known selection role, which is also the checkpoint-selection set; they do not prove uncertainty quality and must not be used to pick an uncertainty source or to rescue a failed teacher gate.",
+  "kd_weight_if_used": {
+    "definition": "mean-normalised exp(-u) over the selection role",
+    "effective_sample_share": 0.9960782061940622,
+    "effective_sample_size": 717.1763084597247,
+    "normalised": {
+      "count": 720,
+      "dynamic_range_q05_q95": 0.20746714770793906,
+      "max": 1.1398983001708984,
+      "mean": 1.0000000399847826,
+      "median": 1.003696084022522,
+      "min": 0.8114103078842163,
+      "q05": 0.8904191225767135,
+      "q95": 1.0978862702846526,
+      "std": 0.06279101155137498
+    }
+  },
+  "manifest_sha256": "aed0c44fee00543cbbdecf70d65e247999bfff2141c62e5e67d96ac6e61ea00a",
+  "mode": "teacher_diagnostics",
+  "role": "selection",
+  "rows": 720,
+  "seed": 20261207,
+  "selection": {
+    "class_rows_max": 10,
+    "class_rows_min": 10,
+    "classes_covered": 72,
+    "known_acc": 0.2777777777777778,
+    "known_nll": 4.558481216430664
+  },
+  "teacher_checkpoint_sha256": "49976b6e696149ba94fc35a5cfef3aebae2f5078bd7c3b1ecd2dbe764ed5d084",
+  "teacher_error_ranking": {
+    "head_uncertainty": {
+      "auroc_error_vs_uncertainty": 0.6489326923076923,
+      "mean_uncertainty_correct": 0.11445740416878834,
+      "mean_uncertainty_error": 0.1452494276687503,
+      "n_correct": 200,
+      "n_error": 520
+    },
+    "max_softmax_novelty": {
+      "auroc_error_vs_uncertainty": 0.6804134615384616,
+      "mean_uncertainty_correct": 0.23349425315856934,
+      "mean_uncertainty_error": 0.3739775530420817,
+      "n_correct": 200,
+      "n_error": 520
+    },
+    "predictive_entropy": {
+      "auroc_error_vs_uncertainty": 0.6860192307692308,
+      "mean_uncertainty_correct": 0.7271300710262585,
+      "mean_uncertainty_error": 1.1492547806330549,
+      "n_correct": 200,
+      "n_error": 520
+    }
+  },
+  "uncertainty": {
+    "head": {
+      "count": 720,
+      "dynamic_range_q05_q95": 0.20944981444627045,
+      "max": 0.3436839282512665,
+      "mean": 0.13669608780764975,
+      "median": 0.13101325929164886,
+      "min": 0.0037635271437466145,
+      "q05": 0.04131577592343092,
+      "q95": 0.25076559036970136,
+      "std": 0.06340915883131144
+    },
+    "max_softmax": {
+      "count": 720,
+      "dynamic_range_q05_q95": 0.7013366118073463,
+      "max": 0.9999856948852539,
+      "mean": 0.6650455850693915,
+      "median": 0.6592185497283936,
+      "min": 0.15271401405334473,
+      "q05": 0.2918940827250481,
+      "q95": 0.9932306945323943,
+      "std": 0.23397729503767278
+    },
+    "predictive_entropy": {
+      "count": 720,
+      "dynamic_range_q05_q95": 2.0762675013393164,
+      "max": 2.950094223022461,
+      "mean": 1.0319979168533893,
+      "median": 0.9948518872261047,
+      "min": 0.00019131180306430906,
+      "q05": 0.04975689984858037,
+      "q95": 2.126024401187897,
+      "std": 0.6721915984895501
+    }
+  }
+}

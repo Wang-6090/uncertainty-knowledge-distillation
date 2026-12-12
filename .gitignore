@@ -2,6 +2,8 @@
 data/
 runs/
 .torch_cache/
+stanford_dogs_dataset/
+splits/stanford_dogs/
 
 # Python cache
 __pycache__/
