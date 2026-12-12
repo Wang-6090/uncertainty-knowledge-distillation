@@ -1,5 +1,57 @@
 # 基于不确定性知识蒸馏的新类发现方法
 
+## 2026-12-12：撤销无依据的 Dogs teacher 20% gate
+
+更正本日早先的方案设置：我曾把 selection accuracy `>=20%` 写成 teacher gate，但该阈值既非开题/中期要求，也无 Dogs 先导数据、既有协议或文献依据；它只是未经论证的工程猜值，不应要求负责人为其背书，也不应冻结。已从 runner、任务单、handoff 和审批模板移除该绝对线。当前仅保留 known-only sanity gate：selection accuracy 高于均匀猜测 `1/K`、NLL 低于均匀预测基线 `log(K)`、selection 覆盖全部 known 类；数值异常或维度/配对错误亦停止。此 gate 只表示未明显差于均匀基线，不代表 teacher 质量充分，须同时报告 accuracy/NLL/ECE；不确定性 KD 效果仍由四臂下游新类发现结果判断。增加测试保证 2% accuracy（72 known 类时高于 `1/K`）不会因为任意 20% 线而失败，chance-level、NLL 与 coverage 失败仍被拒绝。审批字段改为 `teacher_gate_policy_approved`，只批准该 sanity 规则。此前日志中关于 20% 是“候选工程准入线、待负责人冻结”的表述由本条撤销。后续设置阈值时先给出研究目的、统计/协议依据和替代方案，再写入任务单；没有依据时不设绝对性能门槛。
+
+修正后的 Dogs + freeze 聚焦测试 **63 passed**，KD/uncertainty 定向回归 **68 passed, 273 deselected**；相关脚本编译及 diff 检查通过。当前任务单继续要求组员记录实际 checkout 的 commit SHA，避免文档固定指向被后续修订的旧提交。修订将推送到同一共享分支。
+
+## 2026-12-12：Manifest 冻结门与训练前职责闭合
+
+根据组员从共享仓库复现实验的要求，新增 `freeze_stanford_dogs_manifest.py` 和空白审批模板。Freeze 工具不会替代使用许可或实验批准；它要求具名负责人、日期、数据使用依据/确认、protocol 与 teacher gate 批准，并绑定 audit report SHA-256 和基于来源/安全路径/计数的 dataset fingerprint；同时验证 audit role checks、draft source hashes、exact-content-safe 角色结构。成功时另写 frozen 文件并保留 draft，不覆盖；不满足审批记录时拒绝生成。新增合成测试覆盖成功冻结、拒绝 false/missing approvals、audit 失败/摘要错配与拒绝覆盖。
+
+同时对 ResNet-34 teacher + ResNet-18 student 做 224×224 合成 batch CUDA smoke（RTX 4060 Laptop，峰值约 612 MiB）：CE/KD/NT-Xent 均有限，uncertainty weighting 生效。细查发现学生 pipeline 的 joint-discovery 默认权重有非零项；Dogs runner 原先未显式覆盖，现将所有 `alpha_joint_*` 明确置零，并把此要求写入 recipe、runner 与组员任务单。这是对照纯度的真实修复。没有加载真实 Dogs 图片、写 checkpoint 或运行 epoch 训练。
+
+冻结命令脚本编译通过，Dogs + freeze 聚焦测试 **62 passed**；freeze CLI help 可运行。审批现绑定具体 draft manifest SHA、audit SHA 与数据指纹，避免同一数据源下未经批准地换 split/role。`.gitignore` 加入 Dogs 原图目录和 manifest 目录，降低日后误上传风险。尚不能替负责人确认 Stanford/ImageNet 数据再使用许可，也不能声称学校已批准；approval JSON 模板保持空/false，所以不会产出 frozen manifest。可分享代码与任务单已用仓库配置的用户身份提交并推送到 `codex/wxy-3407-audit`，commit `192ccf2`；图片和逐图 manifest 未上传。
+
+## 2026-12-12：Dogs 训练 runner 门槛一致性与失败路径测试
+
+审计新建的 `scripts/train_stanford_dogs.py` 后，发现 handoff 原文只说 selection accuracy 高于随机猜测，而 runner 已执行 `>=20%`、NLL `< log(K)`、所有 known 类均有 selection 样本三项联合门槛；文字与执行逻辑不一致会导致组员无法按同一协议复现。现已把这组条件写成训练前候选 gate，并明确 20% 是工程准入线、不是验证所得阈值；正式委派前须冻结，不得依据本次 selection 结果回调。脚本提取纯函数 `teacher_quality_gate` 与 `validate_teacher_checkpoint`，并增加对低准确率、高于均匀 NLL、缺失类别覆盖，以及 manifest/seed/gate/class-list 错配的拒绝测试。student 预算审计确认：`steps_per_epoch=ceil(unlabeled_role_union/batch)`，known labeled 记录循环重复到 `steps*batch`，因此每 epoch discovery pool 迭代一次、known labeled 暴露数与优化步数匹配；该策略是曝光预算对齐，不代表 known 样本恰好各出现一次。尚未执行本条新增测试；runner 仍未在真实 Dogs/GPU 运行，本阶段没有训练或推送。
+
+## 2026-12-12：Dogs sealed Auto-K 评价合同补齐
+
+回查既有 fresh-split GCD 正式协议，冻结 Dogs 四臂共享的发现评价参数：`max_softmax`、独立 calibration role 上的 95% known-coverage threshold、detector rejection 候选且不 purification、`projection_pca` 32 维、沿用 whitening 不额外 normalize、KMeans `n_init=10`/seed 42、silhouette K=2–50 Auto-K。该选择沿用既有 formal GCD pipeline，不看 Dogs novel 数或标签。将完整评价合同纳入 shared recipe hash 和 validator，拒绝任一 arm 偷改 K 范围/score/聚类配置；handoff 更新为一致配置。Runner 目前没有 Dogs sealed final evaluation 入口，因此训练结束也不能自行解封 final role；需由 Team C 后续实现独立 eval runner。补充 selection-only 15-bin ECE 供 known-only 质量描述，不参与 checkpoint 选择。Dogs 专项测试 **55 passed**，KD/uncertainty 定向回归 **68 passed, 273 deselected**，脚本编译和 `git diff --check` 通过。没有访问真实 Dogs 图像/final 标签，没有训练、提交或推送。
+
+## 2026-12-12：Dogs 四臂 uncertainty-source 配方前置校验
+
+把 Stanford Dogs preflight 配方从 CE / standard / 单一 uncertainty 三臂改为 CE、standard-KD、head-weighted KD、MC-epistemic-weighted KD 四臂；validator 锁定相同确定性 teacher logits、T=2、mean-normalized `exp(-u)`、MC=4、相同 seed/backbone/teacher/input/budget，并检查三种 KD 臂 `alpha_kd` 一致。只有 `alpha_kd`、`kd_mode`、`kd_uncertainty_source` 属于 treatment 字段，source 与 mode 组合逐项匹配。增加差异拒绝测试；完整 Dogs 专项测试 **45 passed**。审计同时发现当前 20 epochs / batch 16 仍是早期 preflight 值，optimizer、teacher 目标、student SupCon/prototype 等共享损失、学习率和完整 Dogs trainer 尚未冻结/实现；因此模板明确标为 preflight，不是可运行或已注册 recipe。更新说明见 [`uncertainty_source_matched_kd_contract_20261212.md`](docs/team_a_representation/uncertainty_source_matched_kd_contract_20261212.md)。本阶段未训练、未访问 final 标签、未推送。
+
+## 2026-12-12：Dogs candidate teacher/student recipe 及 GCD 目标边界
+
+按开题的新类发现目标纠正 student 预案：不能只训练 closed-set CE/KD；四臂共同对 manifest 无标签 train pool 使用 two-view NT-Xent（candidate alpha `0.1`、temperature `0.2`），同时 labeled-known role 上运行 CE/KD。hidden labels 不进 loss；SupCon/prototype/rejection/candidate-selection auxiliary 全关闭，以保持唯一区别是 KD treatment。形成待验证而非已验证的运行候选：student ResNet-18 scratch、20 epochs、batch 32、AdamW lr `1e-3`；teacher ResNet-34 scratch、teacher-fit role、12 epochs、batch 32、AdamW lr `1e-3`、CE + confidence uncertainty（alpha `0.1`），known accuracy 选 checkpoint。候选来自现有代码能力、CIFAR strict known-only 对照结构与本地 Dogs 小批量算力 smoke，不能宣称已在 Dogs 上验证；teacher quality gate 阈值、完整 role adapter、dry-run 归一化四臂差异仍待实现。dogs tests 最近一次全跑 **46 passed**；添加 recipe 固定字段后须再复跑。未训练、未访问 sealed final 标签、未推送。
+
+用户澄清本地 Dogs 实验原则上可做；当前任务边界是继续完成实验前工程与协议，真正启动训练时交由组员。本澄清不改变“先完成 candidate recipe 与 dry-run，再交接”的顺序，也不把候选超参等同于已验证方法。按其后的候选字段补齐后，Dogs 专项测试重新全跑 **46 passed**；`test_core_behaviors.py` 定向 KD 回归 **39 passed, 302 deselected**；Python 编译和 `git diff --check` 通过。下一阶段是 runner 的最小端到端 dry-run 和 role-to-two-view batch smoke，之后整理给组员的训练任务单与冻结配置；暂不推送。
+
+## 2026-12-12：Dogs dry-run 配置差异账与无标签双视图 role union
+
+新增 `paired_recipe_diff_summary`：用共享配置 hash 与逐臂 treatment 表验证四臂差异，dry-run report 写入该摘要，持久化前重新计算并拒绝被篡改的比较表。新增 `build_stanford_dogs_unlabeled_two_view_dataset`，只把 labeled-known 和 hidden role 的图像传给现有 `TwoViewDataset`，batch 输出严格为 `(view_a, view_b)`；known target 和 hidden 的 `-1` sentinel 均不进入无标签 discovery loss。保留独立 labeled-known loader 供 CE/KD。测试覆盖合成 role union、batch shape/字段边界、dry-run treatment summary 和篡改拒绝。另新增组员阶段执行单，给出 teacher/student candidate recipe、known-only teacher 质量门、四臂训练、sealed Auto-K 的顺序及 A/B/C 交接建议，见 [`stanford_dogs_four_arm_pretraining_handoff_20261212.md`](docs/team_a_representation/stanford_dogs_four_arm_pretraining_handoff_20261212.md)。最新 Dogs 专项测试 **47 passed**；KD 定向回归 **39 passed, 302 deselected**；涉及模块 `py_compile`、`git diff --check` 通过。没有读取本地真实 Dogs 像素或 novel/final 标签，没有训练或推送。
+
+## 2026-12-12：Head / MC 不确定性来源的匹配 KD 对照前置设计
+
+为避免 head-based 与 MC-based KD 的对比同时改变不确定性权重和 KD soft target，新增显式 `kd_logits_source` / `logits_source` 选择：训练入口可固定教师 eval 单次 logits，仅让 head 或 MC epistemic 决定样本权重；默认 `source` 保持历史调用语义，旧实验不会被悄悄改写。配对脚本记录/校验目标来源，历史配对审计将其列为 KD 专属字段。MC dropout 估计包在 `torch.random.fork_rng` 中，避免采样推进后续学生/数据随机流。为只比较样本间权重分配，前置合同规定 head 与 MC 两臂都用相同 mean-normalized `exp(-u)`；这是机制受控配方，不等同于历史 raw-weight 实验。固定 CE、standard-KD、head-weighted KD、MC-epistemic-weighted KD 四臂；MC pass 数沿用 4，不扫描。新增合成测试核验 logits 与权重信号可独立指定、旧 MC 默认仍返回 mean logits、MC 采样恢复 RNG；定向测试 **39 passed, 302 deselected**，Dogs dataset/image isolation tests **19 passed**；涉及 Python 文件编译通过，`git diff --check` 通过。合同见 [`uncertainty_source_matched_kd_contract_20261212.md`](docs/team_a_representation/uncertainty_source_matched_kd_contract_20261212.md)。本阶段未读取真实图像/标签、未训练、未解封评价、未推送。Stanford Dogs 仍因 draft manifest 与许可/recipe 前置事项未闭合而不得训练。
+
+## 2026-12-11：Stanford Dogs runner 前置阶段暂停点
+
+本阶段未启动训练。已完成训练侧角色 loader、known/hidden pipeline batch adapter、只读 manifest preflight、CE/standard-KD/uncertainty-KD 配对 recipe validator、以及显式解封的 sealed final-evaluation view。最终评价 view 默认拒绝访问；draft manifest 即使请求解封也被拒绝，只有 frozen manifest 且 `release=True` 才可构造。recipe template 同样拒绝 non-frozen manifest，并固定 from-scratch、known-only checkpoint selection、Auto-K 与 sealed evaluation。相关 Dogs protocol/recipe/image-view/audit 测试最新为 **33 passed in 5.18s**。当前修改均保留本地、未推送；本地 `splits/stanford_dogs/` 与 `stanford_dogs_dataset/` 继续未跟踪。下次从“为 frozen manifest 增加独立 runner 的 checkpoint 选择与结果账本接口”继续，不需要重复完成现有数据隔离工作。
+
+## 2026-12-11：Stanford Dogs 配对配置约束
+
+在不训练、不加载真实图像的前提下，新增 `novel_discovery/stanford_dogs_recipe.py`，为未来 CE / standard-KD / uncertainty-KD 三臂配对实验定义不可绕过的配置约束：必须 from-scratch（`pretrained=false`）、checkpoint 只按 known accuracy 选择、最终评价 sealed、聚类必须 Auto-K、冻结 manifest digest 必填，且三臂的 seed、backbone、输入尺寸、epochs、batch size、student 初始化、teacher checkpoint 与上述协议字段一致。单元测试会拒绝任一臂预训练、open-AUROC 选择、oracle K、开放评价或共享预算不一致。与 Dogs 数据接口测试合计 **31 passed in 5.08s**；没有启动训练或读取真实图像。
+
+## 2026-12-11：Stanford Dogs 独立 runner 训练侧接口预检
+
+在不启动训练的前提下，新增 manifest-gated Dogs 训练侧 view loader 及 pipeline batch adapter。默认拒绝 draft manifest；对本地 draft 仅通过显式开发审计开关做索引级构造，得到 known `72`、teacher-fit `5,732`、selection/calibration 各 `720`、student labeled `2,858`、hidden `7,633`，且 hidden view 无 target 属性。合成 manifest/Dogs 根目录单元测试连同既有 Dogs 测试共 **23 passed in 3.28s**。过程中发现并修复两项接口问题：hidden pool 合法地含 novel 行，约束应要求 `teacher-fit - labeled` 被 hidden 覆盖而不是要求 hidden 与 labeled 等于 known fit；真实 manifest 的 hidden pool 为 `paths_only` 而非 records，现已支持。没有加载真实图片、不读取 final-evaluation 标签、不训练、不推理；详见 [`stanford_dogs_isolated_runner_preflight_20261211.md`](docs/team_a_representation/stanford_dogs_isolated_runner_preflight_20261211.md)。
+
 ## 2026-12-11：历史 Auto-K 配对审计复跑
 
 以 `python scripts/audit_auto_k_historical_eligibility.py` 与 `python scripts/audit_auto_k_historical_kd_pairs.py` 在当前代码/历史 JSON 工件上重新执行只读审计；不加载 checkpoint、数据集、图像或标签，也不修改 run 工件。复跑仍筛得 444 条 fixed-score、non-open-label K 结果，53 个 standard/uncertainty 配对单元，32 个 split-seed block（41 组 checkpoint pair）；真实 novel count 均为 40。按 split-seed 宏平均，Auto-K absolute error 为 standard `5.390625`、uncertainty `5.3125`，差 `-0.078125`；cluster ACC 差 `+0.002273`、NMI `-0.000643`、ARI `+0.003492`、AUROC `+0.000421`、AUPR `-0.000126`、FPR95 `-0.001249`、unknown reject rate `-0.001652`，方向混合且量级很小。复跑确认审计脚本和历史结论仍可重现，但这些是已被项目方法开发使用过的 CIFAR 记录，不能作为新鲜独立确认，也不足以据此继续调参或宣称稳定提升。
@@ -10831,3 +10883,71 @@ CPF-SimGCD 的固定总类别数先验与中期材料的 Auto-K 边界不符，�
 ### 2026-12-10：Auto-K 候选池的 novel-head 分数泄漏边界
 
 审计拒识分数到聚类候选池的数据流后发现：仅禁用 `novel/unified` head-derived 聚类特征不够，`novel_msp`、`novel_entropy`、`unified_novel_mass` 等分数会在聚类前改变候选样本；`score_mode=auto` 或自动校准在挂载外部 novel head 时也会把这些 K-shaped 分数纳入比较。新增 K-free 输入校验：Auto-K 拒绝 head-derived 分数，且不允许外部 novel head 参与 Auto-K 自动 score selection/calibration；known-only score 与普通聚类特征路径仍可用。直接 `run_discovery` API 也拒绝 head-derived score，避免 CLI 之外绕过。合成测试覆盖五类 head score，确认 auto-score 与 auto-calibration CLI 组合在数据构造前失败；另验证改变 novel raw-label identity 不会改变 Auto-K 所选 K 和预测。`tests/test_discovery_label_isolation.py` `23 passed`，Auto-K 三文件聚焦 suite `30 passed`（1 条既有 sklearn warning），完整 `tests/test_core_behaviors.py` `338 passed`（1 条既有 tensor-scalar warning），编译和 `git diff --check` 通过。未训练、未读取真实图像/标签、未提交或推送。
+
+### 2026-12-11：Stanford Dogs manifest 路径角色契约
+
+为把外部验证的标签隔离从生成脚本假设收紧为加载入口契约，新增 training manifest 结构校验：hidden pool 必须显式 `paths_only=true`、仅含路径且不含显式标签元数据；final evaluation 若存在也必须 paths-only，且不得与任一训练侧角色重叠。同步更新 manifest 生成器，使未来生成的 final evaluation 写入该声明。协议、runner、recipe、数据审计专项测试共 `36 passed`。只读校验本地 `draft_20261209_manifest.json` 时，因其属于旧格式且 final evaluation 缺少 `paths_only=true` 被预期拒绝；故该 draft 不能直接冻结，须在许可与方案边界确认后用更新生成器重建。未读取 Dogs 图像、未训练/推理、未改写 draft、未推送。详见 [`stanford_dogs_manifest_contract_audit_20261211.md`](docs/team_a_representation/stanford_dogs_manifest_contract_audit_20261211.md)。
+
+### 2026-12-11：Stanford Dogs sealed runner 输出白名单
+
+审计 future dry-run/pre-registration 的输出面，移除预检结果中的绝对 manifest 路径；持久化报告现只接受严格五字段结构和训练侧 readiness 白名单。任何 `novel_classes` 等未声明字段会被拒绝，recipe 也拒绝未声明参数，确保三臂仍是 from-scratch、known-only checkpoint selection、Auto-K、sealed evaluation 的配对设计。专项 suite `37 passed`。未读真实 Dogs 图像、未访问最终评价、未训练/推理或推送。详见 [`stanford_dogs_runner_output_audit_20261211.md`](docs/team_a_representation/stanford_dogs_runner_output_audit_20261211.md)。
+
+### 2026-12-12：Stanford Dogs final evaluation 入口边界
+
+复核训练侧 runner 与最终评价 loader 的调用链，发现 final loader 独立调用时原先未复用 paths-only 与角色互斥校验；已补齐该校验。现在 final evaluation 必须由 frozen manifest、显式 `release=True`、paths-only 元数据和与所有训练角色互斥的路径共同满足。Dogs protocol/recipe/runner 专项测试 `25 passed`；核心行为测试 `339 passed`。本阶段只使用合成 fixture 和静态代码搜索，未读取真实 Dogs 图像、未训练/推理、未推送。详见 [`stanford_dogs_final_evaluation_boundary_audit_20261212.md`](docs/team_a_representation/stanford_dogs_final_evaluation_boundary_audit_20261212.md)。
+
+### 2026-12-12：Stanford Dogs manifest 更新生成器重验
+
+使用更新后的数据审计器在临时目录重生成 draft manifest，并通过新结构契约。真实数据摘要为 120 类、20,580 张图，安全 train/test 为 11,931/8,523，72/48 类划分与旧 draft 的 partition digest 一致；fit/selection/calibration/hidden 行数为 5,732/720/720/7,633。新生成器自动写入 hidden 与 final evaluation 的 `paths_only=true`；旧 draft 仅缺少后者字段，因此不能直接冻结。临时输出已清理，未覆盖 ignored 数据或旧 draft；本阶段未训练、推理或使用最终评价标签。详见 [`stanford_dogs_manifest_regeneration_audit_20261212.md`](docs/team_a_representation/stanford_dogs_manifest_regeneration_audit_20261212.md)。
+
+### 2026-12-12：Stanford Dogs dry-run 成功路径
+
+新增 synthetic frozen-manifest 集成测试，实际调用 sealed runner 的 `dry_run`，验证 recipe digest 绑定的 run identity、训练侧 readiness 和输出白名单。Dogs runner/protocol/recipe/dataset audit 专项测试 `39 passed`。报告不含 novel 类数、final evaluation 内容或绝对 manifest 路径；未训练、推理或访问真实 Dogs 图像。详见 [`stanford_dogs_dry_run_integration_audit_20261212.md`](docs/team_a_representation/stanford_dogs_dry_run_integration_audit_20261212.md)。
+
+### 2026-12-12：CIFAR-100 主线与 Dogs 外部验证选择理由
+
+澄清数据方向：CIFAR-100 仍是开题/中期的主实验平台，适合方法开发和内部对照；其限制在于本项目历史实验反复复用同一图像来源，跨 seed 类别划分的 known 类重叠约 53%–70%，测试语料也被用于方法筛选/评价，故不能把这些结果当作图像级独立确认性重复。Dogs 是 CUB 官方包难以获取后的细粒度外部验证候选，非主线替换，也不意味着使用 ImageNet 预训练权重。Stanford 页面确认 Dogs 来自 ImageNet 且官方基线采用 bbox；Stanford 官方页面/README 未查到明确图片使用许可，ImageNet 条款端点仍因 TLS EOF/502 无法核验。维持候选状态，待授权、整图协议确认和 manifest 冻结后才考虑训练。详见 [`external_validation_rationale_cifar_dogs_20261212.md`](docs/team_a_representation/external_validation_rationale_cifar_dogs_20261212.md)。
+
+### 2026-12-12：Oxford-IIIT Pet 外部候选快速复核
+
+为比较是否有比 Stanford Dogs 条款更清楚的细粒度替代源，核对 Oxford-IIIT Pet 官方页及归档端点。官方页列出 37 类、约 200 张/类、品种/头部 ROI/trimap 标注，并声明数据集按 CC BY-SA 4.0 提供研究/商业下载，同时说明原始图像版权归图片所有者；images/annotations 官方端点 HEAD 返回 `791,918,971` 与 `19,173,078` bytes。它未被官方页描述为 ImageNet 子集，但不能据此证明无 ImageNet 重复。与 Dogs 相比，Oxford 类别更少且混合猫/狗，需 species-stratified 类划分以避免聚类只按物种分开；Dogs 则类别更多、全是犬种，但官方图片许可仍不清楚。暂不替换 Dogs 或下载；记录为条件性备选。只做网页/HEAD 核验，没有下载、建 split、训练或推理。详见 [`stanford_dogs_vs_oxford_pets_candidate_review_20261212.md`](docs/team_a_representation/stanford_dogs_vs_oxford_pets_candidate_review_20261212.md)。
+
+### 2026-12-12：Stanford Dogs draft manifest 本地刷新
+
+用户表示 Dogs“应该可以使用”，据此继续非破坏性准备本地候选协议；官方许可来源仍未闭合，故状态保留 draft。用更新后的审计器生成新 manifest/audit，未覆盖旧版、未加入 Git。新清单通过 `validate_training_manifest`；partition digest 与旧 draft 相同，safe train/test 为 `11,931/8,523`，known/novel 为 `72/48`，teacher fit/selection/calibration/student labeled/hidden 行数为 `5,732/720/720/2,858/7,633`；hidden 和 final roles 均为 paths-only，终测路径与训练角色互斥。未训练、推理或用终测标签选择协议。详见 [`stanford_dogs_manifest_draft_refresh_20261212.md`](docs/team_a_representation/stanford_dogs_manifest_draft_refresh_20261212.md)。
+
+### 2026-12-12：Stanford Dogs 整图协议与 uncertainty source 决策门
+
+按开题/中期图像级流程选择整图输入，不使用 Stanford 官方 baseline 的 bbox 标注，以免对 hidden/novel 样本引入额外定位信息；外部结果将与官方 bbox 基线分开解释。实现保持纵横比缩放并填充到 224×224、训练随机水平翻转、评估确定性、ImageNet normalization，配方 digest 绑定具体输入规范；合成图像测试通过。Dogs protocol/image-view/recipe/runner/dataset-audit 专项测试 `45 passed`，编译与 diff 检查通过。审计显示 draft roles 完整互斥；但 uncertainty-KD 的 source 尚未冻结：现有默认 learned head 历史上低于 max-softmax teacher-error 基线，而 MC source 缺少独立资格证据且既有下游结果 no-go。完整 recipe 不能留 source 隐式默认，需用户判断此次 Dogs 外部验证是忠实检验现有 head 方法，还是改用 MC uncertainty 方法；在该选择之前不冻结 manifest、不训练。详见 [`stanford_dogs_full_frame_protocol_review_20261212.md`](docs/team_a_representation/stanford_dogs_full_frame_protocol_review_20261212.md)。
+
+### 2026-12-12：Dogs 配方相似风险复审与数据绑定加固
+
+按“20% teacher gate 是否有依据”的问题继续审计 Dogs 四臂方案。除移除该绝对线外，识别并写清三项类似风险：当前 draft 每个 known 类仅 10 张 selection，teacher/student 跨 epoch 在同一集合选最大 accuracy 会有重复试选偏差，故 best selection 只作 pilot checkpoint 选择而非独立泛化证据；95% known coverage 目标尚未规定有限样本 quantile/order-statistic、插值及 ties 规则，sealed evaluator 未实现前不可称评价合同完整；silhouette `K=2..50` 虽继承现有 pipeline 且不读真实 novel K，但命中边界须标记为搜索窗受限。训练超参、增强与双视图 flip-only 也明确为未经 Dogs 验证的 pilot 候选；任务单要求负责人接受前不得开跑。
+
+实现层补强：数据审计新增全图像内容 inventory digest，跨机 fingerprint 绑定相对路径与图像字节并排除机器绝对根目录；训练入口要求执行人本机 audit 与 frozen manifest fingerprint 相符。训练端校验 num_workers 与 recipe 一致，提前校验 teacher recipe，并对非有限训练/selection 标量和 logits fail-closed；teacher/student 运行记录新增 Git revision/dirty 状态、Python/PyTorch/CUDA/device 元数据。更新任务单与合同，清除旧合同中“trainer 尚未实现”、旧测试数字和“evaluation 已冻结”的过时表述。
+
+验证：Python compile 通过；Dogs 专项测试 `68 passed`；`tests/test_uncertainty_kd.py` 与 `tests/test_teacher_uncertainty_alignment.py` 定向回归 `46 passed`；`git diff --check` 通过。首次测试命令误用了仓库不存在的旧测试文件名，未运行测试，随后按实际文件列表重跑并得到以上结果。未读取 Dogs 图像/标签，未做真实 GPU/data-loader smoke，未训练或解封 final evaluation。代码与记录本轮尚待提交推送。
+### 2026-12-12：负责人批准 Dogs pilot 候选协议
+
+负责人确认接受当前 Stanford Dogs 四臂设置作为 pilot，不视为 Dogs 最优或确认性配方；接受保留 full-frame + flip-only 增强。每类 10 张 selection 继续用于 known-accuracy checkpoint selection，best 指标只作 pilot 选择，不作独立泛化证明；全类预测覆盖改为记录性诊断，不作为 teacher hard gate。teacher sanity gate 仅检查高于均匀基线 accuracy、优于均匀 NLL 与数值/配置完整性。
+
+负责人同时批准 pooled split-conformal 95% known-coverage 规则：非一致性 `1-max_softmax`，取 calibration 非一致性升序第 `ceil((n+1)*0.95)` 项为阈值；边界 ties 纳入并报告经验覆盖率。该规则是 exchangeability 假设下的 pooled marginal coverage，不保证逐类别覆盖。已把规则字段写入共享 discovery recipe；sealed evaluator 仍须由 Team C 实现并以合成数据测试后方可解封 final。正式 manifest 审批模板保持未填写，数据使用依据确认、manifest 冻结和真实数据 view/data-loader smoke 仍待完成；本次批准不启动训练。
+
+验证：Dogs 专项测试 `68 passed`，Python compile 通过。未读取真实 Dogs 图像/标签，未训练/解封 final。详见设置依据审计与下一阶段执行任务单。
+
+### 2026-12-12：负责人数据使用确认、manifest 冻结与图像 view smoke
+
+负责人确认 Stanford Dogs 用于本项目 pilot 符合学校/项目要求，并确认已批准的 pilot protocol。按更新版 draft/audit 与负责人审批记录冻结新 manifest（未改写 draft）；冻结 manifest SHA-256 `AED0C44FEE00543CBBDECF70D65E247999BFFF2141C62E5E67D96AC6E61EA00A`，绑定 draft `83BF490991B8500E3163B358F57D4FA1F0D0ABDAC8EABE2AD645938AC6DA3AC0`、audit `7D20A1A86D1120DEBBCDEA51B719F3DEDA2DD6229008ADDCF7AE62DDB932B2E7`、dataset fingerprint `E0703082805AE88F8064F013832BB41B058B1E724B3A4BAD8DCA78FDBE1DB4C1`。freeze 脚本逐项核对审批字段、digest、源数据指纹、角色记录并通过 manifest schema 校验。
+
+在本机以 frozen manifest 运行 read-only training protocol preflight：成功，known=72，teacher-fit=5,732、selection=720、calibration=720、student labeled=2,858、hidden=7,633；hidden view 不返回 labels/targets。再从 hidden train role 固定随机抽 100 张图像，仅读图像像素做双视图 smoke：输入 shape 全为 `3×224×224`，49 对完全相同（0.49），符合 flip-only 两次独立翻转约一半方向相同的预期。视图较弱但符合负责人批准的 pilot recipe；未改增强。
+
+数据审计发现 raw official split 的 37 组完全相同图像内容（其中 8 组穿过候选 known/novel 边界）已由安全子集规则隔开；对当前训练角色与 safe final paths 重新逐图 SHA-256 比较，交集为 0。该项仅排除精确字节重复，未排除视觉近重复。专项 freeze/protocol/runner/recipe suite `48 passed`。没有训练、模型推理、selection/calibration/final 标签读取或 final 解封。审批 JSON、audit、draft/frozen manifest 均保留本机 gitignored 目录；代码/文档不包含逐图路径。
+### 2026-12-12：Dogs 官方条款复核与负责人本机 preflight
+
+复核可访问的 [Stanford Dogs 官方页](https://vision.stanford.edu/aditya86/ImageNetDogs/main.html) 与 [README](https://vision.stanford.edu/aditya86/ImageNetDogs/README.txt)：官方页明确 120 类、20,580 张图片，说明数据由 ImageNet 图像/标注构建，提供图片/annotation/lists 下载并要求论文引用；README 列出文件与 split 并重复引用要求。两者未发现图片再使用许可或再分发授权条款。ImageNet [官方条款页](https://image-net.org/download.php) 本次 HTTPS 握手仍失败，故不能据当前公开材料确认项目训练使用已获准。已在设置审计补充来源和未决事项，审批模板保持未填写。
+
+重跑更新版 `audit_stanford_dogs_dataset.py`，新生成且不覆盖旧文件：`splits/stanford_dogs/draft_20261212_owner_refresh_manifest.json`、`splits/stanford_dogs/audit_20261212_owner_refresh.json`。新 draft SHA-256 `83bf490991b8500e3163b358f57d4fa1f0d0abdac8eabe2ad645938ac6da3ac0`；audit SHA-256 `7d20a1a86d1120debbcdea51b719f3deda2dd6229008addcf7ae62ddb932b2e7`；content inventory SHA-256 `6ED4880A5C3FAC1CA1C9280E08587B4D0439F7181A185BA21D4DE8BF090493B2`。class split 仍为 72/48 且与旧 draft partition digest 相同；safe train/test 11,931/8,523；所有角色隔离检查通过。
+
+补查 raw official train/test 有 37 组完全相同文件内容，其中 8 组穿过候选 known/novel 边界。当前安全生成器已对训练侧跨类内容冲突整体剔除，并将所有与官方 train 内容重合的 test 文件排除。再直接 hash 当前所有 manifest training role 与 safe final paths：训练角色 11,931 条都属于 safe train，二者精确内容哈希交集为 0。该证据只排除 byte-identical 泄漏，不覆盖视觉近重复。
+
+验证了本机报告的 draft 状态、角色与计数；未生成 frozen manifest、未填许可批准、未训练/推理/解封 final。负责人 pilot 接受决定及 conformal 阈值规则已在上一条日志登记。下一步仍需导师/学校确认数据使用条件，并由 Team C 完成 sealed evaluator 实现与合成测试。

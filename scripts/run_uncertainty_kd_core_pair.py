@@ -219,6 +219,15 @@ def main() -> None:
         default=4,
         help="teacher stochastic passes when an MC uncertainty source is selected",
     )
+    parser.add_argument(
+        "--kd-logits-source",
+        choices=["source", "deterministic", "mc_mean"],
+        default="source",
+        help=(
+            "KD target logits source; deterministic isolates uncertainty-weight "
+            "source comparisons from MC target averaging."
+        ),
+    )
     options = parser.parse_args()
 
     if options.kd_uncertainty_source != "head" and options.kd_mc_samples < 2:
@@ -266,6 +275,7 @@ def main() -> None:
         base_student["alpha_classification_view_consistency"] = 0.0
     base_student["kd_uncertainty_source"] = options.kd_uncertainty_source
     base_student["kd_mc_samples"] = int(options.kd_mc_samples)
+    base_student["kd_logits_source"] = options.kd_logits_source
     if options.objective_profile in {"ua_dkd", "quality_aware", "ce_selective_kd", "ce_srd", "ce_class_holdout_proxy", "ce_uncertainty_target_repair", "ce_uncertainty_error_repair", "ce_confidence_target_repair", "ce_classification_view_consistency"}:
         base_student["audit_loss_gradients"] = True
     base_student["open_val_ratio"] = 0.0
@@ -514,6 +524,7 @@ def main() -> None:
                     or float(saved_config.get("class_holdout_proxy_margin", -1)) != 0.2
                     or saved_config.get("kd_uncertainty_source") != options.kd_uncertainty_source
                     or int(saved_config.get("kd_mc_samples", -1)) != int(options.kd_mc_samples)
+                    or saved_config.get("kd_logits_source", "source") != options.kd_logits_source
                 ):
                     raise ValueError(f"completed result arm has an unexpected KD treatment: {arm}, {result_path}")
             print(f"[seed={seed}] reuse verified completed result", flush=True)
@@ -995,6 +1006,7 @@ def main() -> None:
             "objective_profile": options.objective_profile,
             "kd_uncertainty_source": options.kd_uncertainty_source,
             "kd_mc_samples": int(options.kd_mc_samples),
+            "kd_logits_source": options.kd_logits_source,
             "single_changed_factor": (
                 "CE-only vs CE+standard logits KD vs CE+uncertainty-weighted logits KD"
                 if options.objective_profile == "ce_only"
@@ -1096,6 +1108,7 @@ def main() -> None:
         "objective_profile": options.objective_profile,
         "kd_uncertainty_source": options.kd_uncertainty_source,
         "kd_mc_samples": int(options.kd_mc_samples),
+        "kd_logits_source": options.kd_logits_source,
         "single_changed_factor": (
             "CE-only vs CE+standard logits KD vs CE+uncertainty-weighted logits KD"
             if options.objective_profile == "ce_only"

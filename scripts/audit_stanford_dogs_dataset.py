@@ -174,6 +174,13 @@ def _sha256_strings(values: Iterable[str]) -> str:
     return digest.hexdigest().upper()
 
 
+def _image_content_inventory_sha256(image_hashes: dict[str, str]) -> str:
+    serialized = json.dumps(
+        sorted(image_hashes.items()), separators=(",", ":"), ensure_ascii=False
+    ).encode("utf-8")
+    return hashlib.sha256(serialized).hexdigest().upper()
+
+
 def summarize_exact_duplicates(
     train_files: Iterable[str],
     test_files: Iterable[str],
@@ -462,6 +469,7 @@ def audit_dataset(data_root: Path, seed: int = 20261207) -> dict[str, Any]:
         "test_list_mat_sha256": hashlib.sha256((lists_root / "test_list.mat").read_bytes()).hexdigest().upper(),
         "audit_script_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest().upper(),
         "image_view_adapter_sha256": hashlib.sha256((Path(__file__).resolve().parents[1] / "novel_discovery" / "stanford_dogs.py").read_bytes()).hexdigest().upper(),
+        "image_content_inventory_sha256": _image_content_inventory_sha256(image_hashes),
     }
     train_rows = list(zip(train_files, train_labels))
     masked_train_rows = mask_training_labels(train_rows, known)
@@ -566,6 +574,7 @@ def main() -> None:
                 "paths": report["hidden_unlabeled_train_paths"],
             },
             "final_evaluation": {
+                "paths_only": True,
                 "role": "safe_test_paths_only; labels must be joined only after protocol/checkpoint freeze",
                 "paths_sha256": report["safe_path_hashes"]["test_paths_sha256"],
                 "paths": report["safe_test_paths"],

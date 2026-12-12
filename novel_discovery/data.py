@@ -20,6 +20,15 @@ CIFAR10_MEAN = (0.4914, 0.4822, 0.4465)
 CIFAR10_STD = (0.2470, 0.2435, 0.2616)
 
 
+def _is_official_stanford_dogs_root(root: Path) -> bool:
+    """Recognize the official Stanford Dogs archive layout without reading it."""
+    return (
+        (root / "images" / "Images").is_dir()
+        and (root / "lists" / "train_list.mat").is_file()
+        and (root / "lists" / "test_list.mat").is_file()
+    )
+
+
 def build_transforms(
     image_size: int,
     train: bool,
@@ -888,6 +897,12 @@ def build_data_bundle(
 
     if dataset_name.lower() == "imagefolder":
         root_path = Path(root)
+        if _is_official_stanford_dogs_root(root_path):
+            raise ValueError(
+                "The official Stanford Dogs archive must use the sealed Stanford Dogs "
+                "protocol (scripts/run_stanford_dogs_sealed.py), not the generic "
+                "ImageFolder path."
+            )
         has_train_dir = (root_path / "train").is_dir()
         has_test_dir = (root_path / "test").is_dir()
         if not has_train_dir or not has_test_dir:

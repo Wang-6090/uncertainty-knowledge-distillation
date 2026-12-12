@@ -1,0 +1,178 @@
+# Stanford Dogs 下一阶段执行任务单（2026-12-12）
+
+## 本阶段目标
+
+把 Stanford Dogs 四臂新类发现 pilot 从准备阶段推进到可复现执行。本阶段由一名执行人按顺序完成数据核对、真实数据/GPU preflight、sealed evaluator 实现与冻结、teacher pilot、四臂 student pilot，最后在模型和评价规则冻结后进行一次 sealed evaluation。各阶段有明确停止条件；不得提前读取 final labels。
+
+研究问题是：在相同的已知类监督、教师确定性 logits 和无标签双视图表征目标下，head uncertainty-KD 或 MC epistemic-KD 是否比 standard-KD 改善完整新类发现结果。四臂是一个受控候选方案，不预设不确定性蒸馏有效。
+
+## 已完成的前置准备
+
+负责人已确认本项目使用 Stanford Dogs 符合学校/项目要求，并批准当前四臂配方与 flip-only 仅用于 pilot。已完成数据完整性与精确重复审计、类别/角色划分、manifest 冻结和 K-free 评价规则预注册；合成测试、manifest 指纹核验、read-only preflight 和 100 张无标签图像的双视图 smoke 已通过。当前尚未做真实 GPU 训练，也没有读取 final labels。
+
+冻结 manifest 的 SHA-256 为 `AED0C44FEE00543CBBDECF70D65E247999BFFF2141C62E5E67D96AC6E61EA00A`。执行人不得重新划分类别、改 manifest、调 pilot 超参或改增强；若输入指纹不匹配，停止并报告。
+
+## 执行人需要获取并完成的工作
+
+1. 从 GitHub 仓库 `Wang-6090/uncertainty-knowledge-distillation` 的 `codex/wxy-3407-audit` 分支获取代码，并 checkout 负责人指定的唯一 release commit；记录 commit 和 dirty 状态。当前训练实现基线为 `7d4c32727aa115f56a8860c813a932d2c6dca102`，若负责人指定了更新 release，则使用更新 SHA。
+2. 通过负责人指定的受限文件共享获取 frozen manifest；不要从公开 GitHub 下载/上传逐图 manifest。自行从 Stanford Dogs 官方页面获取图片、annotation 和 lists 数据包，在执行环境解压。无需下载预计算 `train_data.mat`/`test_data.mat` 特征。
+3. 运行数据 audit，核对完整图像 inventory fingerprint 与 frozen manifest 一致；运行 read-only protocol preflight、四臂 dry-run、真实短 batch loader 和 GPU 前后向 smoke。记录环境、显存、耗时、配置和异常。不一致或 smoke 失败即停止。
+4. 在不读取 final labels 的前提下实现并测试 sealed evaluation runner，包括已批准的 pooled split-conformal 95% coverage 规则、ties 处理、K-free Auto-K、搜索边界标记、标签隔离和仅输出汇总结果。先用 synthetic tests 验证并冻结 evaluator commit/hash。
+5. 通过前述检查后，按固定 recipe 训练 teacher pilot；保存逐 epoch known-only selection 指标、sanity gate、类别覆盖诊断、checkpoint hash 和环境记录。sanity gate 失败或有非有限数即停止，不运行 student。
+6. teacher 通过后，同 seed、同 teacher 运行 CE、standard-KD、head uncertainty-KD、MC epistemic-KD 四个 student arms。逐 epoch 记录 selection 指标、损失、KD 权重统计/ESS、耗时和显存；不得按 novel/final 结果选 checkpoint 或调参。
+7. 冻结所有 checkpoint、recipe 和 evaluator 后，交负责人审阅；获得解封安排后才运行一次 sealed final evaluation。
+
+**任何一项未完成都停在对应阶段，不启动后续长训练或解封 final。** 执行人先实现并审计 sealed evaluation runner，再开始训练；runner 只能在模型、配置和代码冻结后读取 final role 一次。
+
+## 需要的数据与共享获取方式
+
+| 项目 | 路径/要求 | 用途与边界 |
+|---|---|---|
+| 代码与配置 | GitHub 仓库 `Wang-6090/uncertainty-knowledge-distillation`，分支 `codex/wxy-3407-audit` | 执行人先拉取负责人发布的 commit SHA；如果新 runner/任务单尚未推送，先不要按旧远端代码开跑。 |
+| Stanford Dogs 官方来源 | [Stanford Dogs 数据页](https://vision.stanford.edu/aditya86/ImageNetDogs/main.html) | 执行人按官方页面获取 `images.tar`、`annotation.tar`、`lists.tar`；不通过 GitHub 分发图片，也不使用未经核验的第三方副本。官方没有提供可用的逐包校验 hash。 |
+| 数据根目录 | 执行人自选位置，通过 `--data-root <DATA_ROOT>` 传入 | 目录需包含 `images/Images`、`annotation/Annotation`、`lists`；具体盘符/绝对路径不写入共享任务单。 |
+| 冻结 pilot manifest | `frozen_20261212_dogs_four_arm_v1_pilot.json`，SHA-256 见上 | 执行人通过受限渠道取得；在自己的获准数据副本上核对 fingerprint；不上传公开 GitHub。 |
+| 执行人数据 audit | 执行人在自己的实验环境对数据运行完整审计 | 全图内容 inventory SHA-256 必须匹配 frozen manifest；训练脚本拒绝数据指纹不同的副本。 |
+| 训练角色 | frozen manifest 内的 known roles、student known labeled、unlabeled train pool | known 图像可携带 known label；unlabeled pool 只能供双视图无标签目标使用。 |
+| calibration role | frozen manifest 中独立的 known calibration 图像 | 不用于 teacher/student 训练或 checkpoint 选择；只供最终 frozen discovery protocol 拟合 95% known-coverage threshold。 |
+| final evaluation role | manifest 中隔离的 paths-only role | 训练与调参阶段不可加载标签。须待模型、配方及 evaluation code 冻结后由独立 evaluation runner 显式解封。 |
+| GPU 与软件环境 | PyTorch、torchvision、scipy、Pillow、scikit-learn；推荐可用 CUDA GPU | 先做合成 batch 的前后向和小 batch smoke；记录 GPU 型号、驱动/CUDA/PyTorch 版本、峰值显存。 |
+
+执行人可选择数据和 run 存储路径，并通过命令行参数提供；共享任务单不写个人绝对路径。原始数据、annotation、checkpoint、含逐图路径的 manifest 与逐样本预测不进公开 GitHub。代码、配置模板、审计/训练记录格式和本任务单从共享分支获取。
+
+## 四臂 pilot 设置（负责人已批准；每次运行仍绑定实际 recipe hash）
+
+### 公共数据与预处理
+
+- 按 frozen manifest 角色训练；不从数据目录自行重建 split，不根据 hidden/final 标签筛图。
+- full-frame 输入，不读取 Dogs bounding-box 标注；等比例缩放并居中补边到 `224 x 224`。
+- 训练图像随机水平翻转；验证/selection/calibration 使用无随机增强；RGB ImageNet mean/std 归一化。
+- student 的无标签双视图池由 `student_known_labeled` 图像与 hidden `unlabeled_train_pool` 图像组成；已知标签及 hidden sentinel 均不传入 NT-Xent loss。known CE/KD 仍使用单独的 labeled-known loader。
+
+### Teacher
+
+- ResNet-34，从随机初始化训练，`pretrained=false`，分类维度只等于 manifest 的 known 类数。
+- 只用 `teacher_fit`；AdamW，learning rate `1e-3`，weight decay `1e-4`，batch size `32`，最多 `12` epochs。
+- 目标为 known CE + confidence uncertainty alignment，`alpha_unc=0.1`；其他 auxiliary 关闭。
+- 每 epoch 在独立 `selection` role 计算 known accuracy、NLL、15-bin ECE、类别覆盖；checkpoint 只按 known selection accuracy 选择。calibration role 不参与 teacher 训练/选模。
+- Teacher sanity gate 联合条件：selection accuracy 高于 `1/K`；selection NLL `< log(K)`；selection 覆盖全部 known 类。训练/梯度出现 NaN/Inf、类别维度错误、teacher/manifest/seed/class list 不匹配均停止。没有额外的绝对准确率阈值；sanity gate 不等于“teacher 质量充分”的科学证明。失败 checkpoint 只作为失败证据保存，不进入 student 阶段。
+
+### Student 四臂
+
+四臂同一 seed、split、teacher checkpoint、student 初始化、输入、优化器、训练预算、selection 和最终 discovery protocol。Student 使用 ResNet-18 scratch、AdamW (`lr=1e-3`, `weight_decay=1e-4`)、batch `32`、`20` epochs；known labeled role 上 CE/KD；known labeled + hidden 无标签 role union 上双视图 NT-Xent (`alpha_discovery=0.1`, temperature `0.2`)。SupCon、prototype、rejection head/objective、joint-discovery 家族、candidate-selection auxiliary 均关闭。底层 pipeline 有若干 joint loss 的非零默认系数，runner 需显式覆盖为零；不要仅依赖“未配置”推断其关闭。
+
+| Arm | KD 系数 | KD 模式 | 不确定性权重来源 |
+|---|---:|---|---|
+| `ce` | 0 | off | 无 |
+| `standard_kd` | 1 | standard | 无额外加权 |
+| `head_uncertainty_kd` | 1 | uncertainty | teacher learned head |
+| `mc_epistemic_kd` | 1 | uncertainty | 4-pass MC epistemic |
+
+所有 KD arm 使用同一个 teacher 的 deterministic logits、temperature `2.0`、mean-normalized `exp(-u)`；MC 只改变权重信号，不改变 soft target，且 MC RNG 不推进学生训练随机流。四臂共享设置的唯一 treatment 字段是 `alpha_kd`、`kd_mode`、`kd_uncertainty_source`；dry-run 必须列出共享配置 hash 和各 arm treatment。
+
+每个 student epoch 的步数为 `ceil(unlabeled role union rows / batch size)`；known labeled loader 循环补齐到相同 batch 数。因此每 epoch 无标签池过一遍，known labeled 的曝光量按优化步数对齐，但个别 known 样本会重复采样。逐 epoch 记录已知 selection 指标、各损失、KD 权重均值/标准差/ESS、耗时和峰值显存。只按 known selection accuracy 保存 best checkpoint。
+
+## 训练后的固定 discovery evaluation 设置
+
+训练四臂配置统一绑定以下评价合同；不得按 final/test 标签改动：
+
+- score：known-only `max_softmax`；threshold 在独立 known `calibration` role 上拟合到 `95%` known coverage。
+- 候选池：detector rejections；不做 candidate purification。
+- 聚类表示：student `projection_pca`，PCA 维度 `32`，不额外 normalize，沿用当前 pipeline whitening。
+- 聚类：KMeans，`n_init=10`，random state `42`。
+- Auto-K：silhouette，搜索 `K=2..50`；范围继承项目现有 pipeline，不按本 split novel 数设定。不把 novel 类数量、标签或 per-class 结果输入候选生成、K 选择或参数选择。若所选 K 落在 2 或 50 边界，标注为搜索范围受限。
+- 报告 known 分类、AUROC/AUPR/FPR95/拒识、候选数量/覆盖/污染、Auto-K 估计及事后绝对误差、候选聚类 ACC/NMI/ARI；逐 seed 报告，再做配对差异。单 seed 只能称 pilot/screen。
+
+评价算法合同已由负责人预先确定并写入共享 recipe；当前尚无 Stanford Dogs sealed evaluation runner，因此仍未实现/验证。执行人必须在训练前交付独立 runner、标签隔离审计和汇总输出检查。
+
+负责人已接受用 pooled split-conformal order statistic 定义 95% known coverage：令非一致性为 `1-max_softmax`，阈值取 calibration 非一致性升序第 `ceil((n+1)*0.95)` 项，等于阈值的样本纳入，并报告实际经验 coverage。它不是逐类别 coverage 保证。执行人实现 evaluator 时须用合成分数验证索引、方向和 ties；在测试通过前不得解封 final。`K=2..50` 虽沿用已有范围且保持 K-free，但命中任一边界只能报告为搜索窗受限。
+
+## 命令模板
+
+以下命令使用负责人受控提供的 frozen manifest；执行人只生成自己的 audit report，不重新生成 draft 或 freeze manifest。路径由执行人自行设置，不写入共享任务记录。
+
+```bash
+# 获取共享代码；checkout 负责人指定的 protocol release SHA
+git clone --branch codex/wxy-3407-audit --single-branch \
+  https://github.com/Wang-6090/uncertainty-knowledge-distillation.git
+cd uncertainty-knowledge-distillation
+git checkout <protocol-release-commit-SHA>
+git rev-parse HEAD
+
+# 数据由执行人按 Stanford Dogs 官方页面获取并解压；路径通过参数提供
+python scripts/audit_stanford_dogs_dataset.py \
+  --data-root <DATA_ROOT> --seed <registered-split-seed> \
+  --output <RUN_ROOT>/local_data_audit.json
+# 使用受控取得的 frozen manifest 做只读 preflight
+python scripts/inspect_stanford_dogs_training_protocol.py \
+  --data-root <DATA_ROOT> --manifest <FROZEN_MANIFEST>
+python scripts/run_stanford_dogs_sealed.py \
+  --data-root <DATA_ROOT> --manifest <FROZEN_MANIFEST> \
+  --output-dir <RUN_ROOT>/preflight/dogs-<manifest-digest>-<recipe-digest> \
+  --seed <registered-seed> --teacher-checkpoint <RUN_ROOT>/teacher/teacher.pt --dry-run
+
+# 所有 preflight/GPU smoke 通过且 gate 已冻结后，才由获派执行人运行
+python scripts/train_stanford_dogs.py teacher \
+  --data-root <DATA_ROOT> --manifest <FROZEN_MANIFEST> \
+  --audit-report <RUN_ROOT>/local_data_audit.json \
+  --output <RUN_ROOT>/teacher --seed <registered-seed> --device cuda --execute
+python scripts/train_stanford_dogs.py student \
+  --data-root <DATA_ROOT> --manifest <FROZEN_MANIFEST> \
+  --audit-report <RUN_ROOT>/local_data_audit.json \
+  --teacher-checkpoint <RUN_ROOT>/teacher/teacher.pt \
+  --output <RUN_ROOT>/<arm> --seed <registered-seed> \
+  --arm <ce|standard_kd|head_uncertainty_kd|mc_epistemic_kd> \
+  --device cuda --execute
+```
+
+`<DATA_ROOT>`、`<RUN_ROOT>` 是执行人自行选择的路径，不写死在共享配置中；每个 arm 各运行一次，运行次序在训练前写入记录，四臂使用同一个 registered seed 和完全相同的 teacher checkpoint。命令中的 `--execute` 是训练显式开关，不代表可跳过前置 gate。
+
+## 每个 run 必须留存的记录
+
+1. 日期、执行人、代码 commit、运行环境、数据来源/许可核查记录。
+2. frozen manifest 路径与 SHA-256、角色行数、审计报告路径/hash；不得把 hidden/final 标签或逐图标签写入日志。
+3. dry-run 配方文件、recipe/shared-config digest、seed、arm 顺序、所有超参和输出 run-id。
+4. Teacher 每 epoch 训练摘要和 known selection 指标、选择 epoch、teacher gate 各子条件与 pass/fail、teacher checkpoint SHA-256。
+5. 每个 student 每 epoch 的 known selection 指标与训练损失、权重动态范围/ESS、选择 epoch、checkpoint SHA-256、teacher hash。
+6. 所有失败、异常、重启和资源信息；失败不删除，不覆盖，不根据 final 结果返工调参。
+7. 训练冻结证明和 sealed evaluation runner 的独立版本/hash。只有这些冻结后才能解封 final evaluation 一次。
+
+## 停止条件与责任边界
+
+- **执行人/数据**：manifest fingerprint 不匹配、角色隔离审计失败、图像缺失/冲突无法解释时停止，不训练。
+- **执行人/代码与 teacher**：dry-run arm 差异超过三个 treatment、训练代码 smoke 出错、recipe/hash 不一致、输出目录已存在、teacher sanity gate 失败或出现非有限数时停止并留档；不使用 novel/final 结果挑教师。
+- **执行人/evaluation**：独立 sealed Auto-K runner、final-label isolation audit 或汇总白名单任一未完成/未审计前，不读取 final labels。
+- **实验解释**：任何一个 seed 或单一指标改善都不等于“不确定性 KD 改善新类发现”；需联合审视检测、候选池、Auto-K 和聚类结果，并按配对 seed 报告。
+
+## 单一执行人的工作顺序与验收交付
+
+本轮先由**一名执行人端到端负责**，不拆分 B/C。执行人按以下顺序提交阶段产物给负责人审阅；阶段 gate 未过不得进入下一阶段。
+
+1. **获取代码和冻结输入：**checkout 上述 release commit；负责人通过学校认可的受限文件共享提供 frozen manifest。执行人不得从公开 GitHub 获取逐图 manifest，也不得把数据/manifest再上传到仓库。执行人按官方来源准备自己的数据副本，运行 audit 并核对 fingerprint 与 manifest 完全一致；不一致即停止。
+2. **数据与运行 smoke：**运行 read-only protocol preflight；完成真实数据短 batch loader、双视图与 GPU 前后向 smoke，不写正式 checkpoint。提交 audit 摘要、fingerprint、配置 dry-run、显存/耗时、环境和异常记录。通过后才能继续。
+3. **先实现 sealed evaluator：**在不读取 final labels 的前提下完成独立 evaluation runner，落实 pooled split-conformal 95% coverage（`1-max_softmax`、order statistic、ties 归属及经验 coverage）、K-free Auto-K、边界标记、final-label 隔离和汇总白名单。用 synthetic fixtures 覆盖边界、ties、无 novel-K 输入与标签不可见；冻结 evaluator commit/hash 后交负责人审阅。此步骤必须先于训练和任何 final 解封。
+4. **Teacher pilot：**只用 `teacher_fit`，按 known-only selection 选 checkpoint；记录逐 epoch accuracy/NLL/ECE、类别覆盖诊断、sanity gate、checkpoint hash 与运行环境。accuracy/NLL gate 失败或出现非有限数即停止，不运行 student。
+5. **Student 四臂 pilot：**同一 frozen teacher、seed、split、初始化、预算和 discovery loss，运行 CE、standard-KD、head uncertainty-KD、MC epistemic-KD。提交完整 run ledger、逐 epoch 指标/损失/KD 权重动态范围与 ESS、checkpoint hashes、失败记录。禁止根据 novel/final 结果改参数或选 checkpoint。
+6. **冻结后评价：**先冻结四臂 checkpoint、recipe、evaluator commit 和全部阈值/聚类参数；负责人确认后只运行一次 sealed final evaluation。只输出预注册汇总指标；final 结果不回流调参。
+
+**执行人最终交付：**代码/evaluator commit、audit/fingerprint 摘要、preflight 报告、teacher/student run ledger 和 checkpoint hash、冻结证明、sealed evaluation 汇总及异常记录。图片和含逐图路径文件不进 GitHub。
+
+## 负责人交给执行人的材料清单
+
+通过 GitHub/仓库分支给代码，不要把图片放入仓库；给执行人指定一个明确 commit SHA。执行人需要先读：
+
+1. 本文件 [`2026-12-12_stanford_dogs_next_stage_execution_task.md`](2026-12-12_stanford_dogs_next_stage_execution_task.md)：主操作步骤、命令、gate 和最终交付清单。
+2. [`stanford_dogs_four_arm_pretraining_handoff_20261212.md`](stanford_dogs_four_arm_pretraining_handoff_20261212.md)：研究问题、四臂定义、配方和结果解释边界。
+3. [`stanford_dogs_setting_basis_audit_20261212.md`](stanford_dogs_setting_basis_audit_20261212.md)：每项设置的来由、pilot 限制和已审计风险。
+4. [`external_validation_rationale_cifar_dogs_20261212.md`](external_validation_rationale_cifar_dogs_20261212.md)：Dogs 相对 CIFAR/CUB 的定位、ImageNet 来源和使用条件记录。
+
+另通过**学校认可且访问受限的文件共享**单独提供 frozen manifest：`frozen_20261212_dogs_four_arm_v1_pilot.json`，SHA-256 `AED0C44FEE00543CBBDECF70D65E247999BFFF2141C62E5E67D96AC6E61EA00A`。不要把它放进公开仓库；它包含逐图相对路径与 known 标签角色。优先让执行人自己从官方来源取得 Dogs 数据，不发图片压缩包。审批 JSON 和负责人的 audit report 不必分发；执行人需要在自己的数据上运行 audit，再与 manifest fingerprint 比对。若使用 GitHub 受限仓库/Release 附件，必须先确认仓库为 private、只有该执行人和必要成员有权限，且数据来源条款允许分享派生的路径/角色 manifest；否则用学校网盘或受限云盘。压缩包可用于传输，但应加密并通过另一渠道交付密码；压缩本身不构成访问控制。
+
+## 当前交付状态
+
+- 已有训练入口、teacher sanity gate/checkpoint pairing 校验、四臂 recipe validator、known-only selection 指标和候选 Auto-K evaluation contract；本轮 Dogs 专项测试 **68 passed**，KD/uncertainty 定向回归 **46 passed**。前者不覆盖真实图像/GPU训练，也不代表 evaluation runner 已完成。
+- 负责人已确认数据使用符合学校/项目要求，并批准当前 recipe 与 flip-only 仅用于 pilot。frozen manifest SHA-256 为 `AED0C44FEE00543CBBDECF70D65E247999BFFF2141C62E5E67D96AC6E61EA00A`；数据 fingerprint 为 `E0703082805AE88F8064F013832BB41B058B1E724B3A4BAD8DCA78FDBE1DB4C1`。审批 JSON、audit、draft 和 frozen manifest 不在 Git。
+- 已完成 manifest 指纹核验与 read-only protocol preflight；100 张 hidden training-role 图像的 view smoke 均为 `3×224×224`，49 对双视图完全相同，符合 flip-only 机制。真实 GPU 前后向、执行人环境的真实训练 batch smoke 和训练尚未完成。
+- **本轮一名执行人：**按上方六阶段顺序完成全部工作，包括 evaluator 开发、teacher 与四臂 student pilot、冻结及最后一次 sealed evaluation；每阶段向负责人交付记录并过 gate 后再继续。
+- **负责人：**提供受控 frozen manifest，确认指定 release SHA 与共享 recipe；审阅 evaluator/teacher gate/四臂冻结证明，批准 final 一次性解封。执行人不自行扩大数据用途或更改实验问题。
+- frozen manifest 需由负责人通过受限渠道交付；训练和 final evaluation 均未开始。执行人完成本环境数据核对与 smoke 前，不启动长训练或解封 final。

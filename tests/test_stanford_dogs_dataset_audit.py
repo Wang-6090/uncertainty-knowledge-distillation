@@ -1,6 +1,7 @@
 import pytest
 
 from scripts.audit_stanford_dogs_dataset import (
+    _image_content_inventory_sha256,
     exact_content_safe_partition,
     mask_training_labels,
     split_classes,
@@ -18,6 +19,13 @@ def test_class_split_is_deterministic_disjoint_and_complete():
     assert len(novel) == 48
     assert not (set(known) & set(novel))
     assert set(known) | set(novel) == set(classes)
+
+
+def test_image_content_inventory_digest_is_order_independent_and_byte_sensitive():
+    first = {"breed/a.jpg": "a" * 64, "breed/b.jpg": "b" * 64}
+    assert _image_content_inventory_sha256(first) == _image_content_inventory_sha256(dict(reversed(list(first.items()))))
+    changed = {**first, "breed/b.jpg": "c" * 64}
+    assert _image_content_inventory_sha256(first) != _image_content_inventory_sha256(changed)
 
 
 @pytest.mark.parametrize("known_count", [0, 120, -1, 121])

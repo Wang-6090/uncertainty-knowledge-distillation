@@ -2844,6 +2844,16 @@ class CommandLineTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 build_data_bundle("imagefolder", root, 1, 0, 32)
 
+    def test_imagefolder_rejects_official_stanford_dogs_layout(self):
+        with tempfile.TemporaryDirectory() as root:
+            root_path = Path(root)
+            (root_path / "images" / "Images").mkdir(parents=True)
+            (root_path / "lists").mkdir()
+            (root_path / "lists" / "train_list.mat").touch()
+            (root_path / "lists" / "test_list.mat").touch()
+            with self.assertRaisesRegex(ValueError, "sealed Stanford Dogs protocol"):
+                build_data_bundle("imagefolder", root, 1, 0, 32)
+
     def test_imagefolder_maps_known_classes_by_name_and_tracks_mixed_prior(self):
         from PIL import Image
 
@@ -3588,6 +3598,52 @@ class LossBehaviorTest(unittest.TestCase):
 
 
 class UncertaintyKDTargetTest(unittest.TestCase):
+    def test_mc_uncertainty_can_keep_deterministic_kd_logits_and_rng_isolated(self):
+        class DummyTeacher(torch.nn.Module):
+            def forward(self, images):
+                return {
+                    "logits": torch.full((images.size(0), 3), 2.0),
+                    "uncertainty": torch.full((images.size(0),), 0.25),
+                }
+
+            def mc_predict(self, images, mc_samples=4):
+                torch.rand(5)  # Must not perturb the student/data RNG stream.
+                return {
+                    "mean_logits": torch.full((images.size(0), 3), 7.0),
+                    "epistemic": torch.full((images.size(0),), 0.4),
+                    "predictive_entropy": torch.full((images.size(0),), 0.8),
+                }
+
+        teacher = DummyTeacher()
+        images = torch.randn(2, 4)
+        torch.manual_seed(1234)
+        expected_next = torch.rand(1)
+        torch.manual_seed(1234)
+        _, logits, uncertainty = teacher_kd_uncertainty(
+            teacher, images, source="mc_epistemic", mc_samples=4,
+            logits_source="deterministic",
+        )
+        actual_next = torch.rand(1)
+        self.assertTrue(torch.equal(logits, torch.full((2, 3), 2.0)))
+        self.assertTrue(torch.allclose(uncertainty, torch.full((2,), 0.4 / torch.log(torch.tensor(3.0)))))
+        self.assertTrue(torch.equal(actual_next, expected_next))
+
+    def test_head_uncertainty_and_mc_mean_logits_are_independently_selectable(self):
+        class DummyTeacher(torch.nn.Module):
+            def forward(self, images):
+                return {"logits": torch.ones(images.size(0), 3),
+                        "uncertainty": torch.full((images.size(0),), 0.3)}
+
+            def mc_predict(self, images, mc_samples=4):
+                return {"mean_logits": torch.full((images.size(0), 3), 5.0)}
+
+        _, logits, uncertainty = teacher_kd_uncertainty(
+            DummyTeacher(), torch.randn(2, 4), source="head", mc_samples=2,
+            logits_source="mc_mean",
+        )
+        self.assertTrue(torch.equal(logits, torch.full((2, 3), 5.0)))
+        self.assertTrue(torch.equal(uncertainty, torch.full((2,), 0.3)))
+
     def test_teacher_uncertainty_distillation_uses_detached_target(self):
         student = torch.tensor([0.2, 0.8], requires_grad=True)
         teacher = torch.tensor([0.4, 0.6], requires_grad=True)
