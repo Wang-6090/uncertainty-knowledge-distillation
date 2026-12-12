@@ -10934,6 +10934,14 @@ CPF-SimGCD 的固定总类别数先验与中期材料的 Auto-K 边界不符，�
 负责人同时批准 pooled split-conformal 95% known-coverage 规则：非一致性 `1-max_softmax`，取 calibration 非一致性升序第 `ceil((n+1)*0.95)` 项为阈值；边界 ties 纳入并报告经验覆盖率。该规则是 exchangeability 假设下的 pooled marginal coverage，不保证逐类别覆盖。已把规则字段写入共享 discovery recipe；sealed evaluator 仍须由 Team C 实现并以合成数据测试后方可解封 final。正式 manifest 审批模板保持未填写，数据使用依据确认、manifest 冻结和真实数据 view/data-loader smoke 仍待完成；本次批准不启动训练。
 
 验证：Dogs 专项测试 `68 passed`，Python compile 通过。未读取真实 Dogs 图像/标签，未训练/解封 final。详见设置依据审计与下一阶段执行任务单。
+
+### 2026-12-12：负责人数据使用确认、manifest 冻结与图像 view smoke
+
+负责人确认 Stanford Dogs 用于本项目 pilot 符合学校/项目要求，并确认已批准的 pilot protocol。按更新版 draft/audit 与负责人审批记录冻结新 manifest（未改写 draft）；冻结 manifest SHA-256 `AED0C44FEE00543CBBDECF70D65E247999BFFF2141C62E5E67D96AC6E61EA00A`，绑定 draft `83BF490991B8500E3163B358F57D4FA1F0D0ABDAC8EABE2AD645938AC6DA3AC0`、audit `7D20A1A86D1120DEBBCDEA51B719F3DEDA2DD6229008ADDCF7AE62DDB932B2E7`、dataset fingerprint `E0703082805AE88F8064F013832BB41B058B1E724B3A4BAD8DCA78FDBE1DB4C1`。freeze 脚本逐项核对审批字段、digest、源数据指纹、角色记录并通过 manifest schema 校验。
+
+在本机以 frozen manifest 运行 read-only training protocol preflight：成功，known=72，teacher-fit=5,732、selection=720、calibration=720、student labeled=2,858、hidden=7,633；hidden view 不返回 labels/targets。再从 hidden train role 固定随机抽 100 张图像，仅读图像像素做双视图 smoke：输入 shape 全为 `3×224×224`，49 对完全相同（0.49），符合 flip-only 两次独立翻转约一半方向相同的预期。视图较弱但符合负责人批准的 pilot recipe；未改增强。
+
+数据审计发现 raw official split 的 37 组完全相同图像内容（其中 8 组穿过候选 known/novel 边界）已由安全子集规则隔开；对当前训练角色与 safe final paths 重新逐图 SHA-256 比较，交集为 0。该项仅排除精确字节重复，未排除视觉近重复。专项 freeze/protocol/runner/recipe suite `48 passed`。没有训练、模型推理、selection/calibration/final 标签读取或 final 解封。审批 JSON、audit、draft/frozen manifest 均保留本机 gitignored 目录；代码/文档不包含逐图路径。
 ### 2026-12-12：Dogs 官方条款复核与负责人本机 preflight
 
 复核可访问的 [Stanford Dogs 官方页](https://vision.stanford.edu/aditya86/ImageNetDogs/main.html) 与 [README](https://vision.stanford.edu/aditya86/ImageNetDogs/README.txt)：官方页明确 120 类、20,580 张图片，说明数据由 ImageNet 图像/标注构建，提供图片/annotation/lists 下载并要求论文引用；README 列出文件与 split 并重复引用要求。两者未发现图片再使用许可或再分发授权条款。ImageNet [官方条款页](https://image-net.org/download.php) 本次 HTTPS 握手仍失败，故不能据当前公开材料确认项目训练使用已获准。已在设置审计补充来源和未决事项，审批模板保持未填写。

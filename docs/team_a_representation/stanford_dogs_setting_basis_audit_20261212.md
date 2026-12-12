@@ -77,3 +77,9 @@ Stanford Dogs training transform 当前只有随机水平翻转；`TwoViewDatase
 原始官方列表的 37 组 train/test byte-identical 内容重复仍需如实记录，其中 8 组跨候选 known/novel 标签边界；但当前 safe partition 对 train 侧跨类冲突组整体剔除，并从 test 侧移除所有与官方 train 内容重复项。随后直接对当前 manifest 训练角色和 safe final paths 重新计算 SHA-256，训练角色 11,931 条均属于 safe train，train-role 与 final 的精确内容哈希交集为 0。该核查排除完全相同文件的泄漏，不能排除裁剪/重编码等视觉近重复。
 
 官方页面与 README 仍只证实数据来源、下载内容和引用要求，没有清楚图片再使用许可；ImageNet 条款页仍不可访问。本机 draft 维持 no-training-authorized；审批模板未填写许可确认字段，未冻结 manifest，也未启动训练。
+
+负责人随后确认本项目使用符合学校/项目要求，并批准 pilot protocol。审批记录仅在本机受控数据目录使用；据此生成 frozen manifest `splits/stanford_dogs/frozen_20261212_dogs_four_arm_v1_pilot.json`，SHA-256：`AED0C44FEE00543CBBDECF70D65E247999BFFF2141C62E5E67D96AC6E61EA00A`。其绑定 draft SHA-256 `83BF490991B8500E3163B358F57D4FA1F0D0ABDAC8EABE2AD645938AC6DA3AC0`、audit SHA-256 `7D20A1A86D1120DEBBCDEA51B719F3DEDA2DD6229008ADDCF7AE62DDB932B2E7` 和数据 fingerprint `E0703082805AE88F8064F013832BB41B058B1E724B3A4BAD8DCA78FDBE1DB4C1`。本机 `verify_dataset_fingerprint` 通过，read-only training protocol preflight 通过，确认 72 known 类、teacher-fit 5,732、selection/calibration 各 720、student labeled 2,858、hidden 7,633；未开始训练。
+
+按负责人接受的 flip-only 设置，从 hidden train role 固定随机抽 100 张图像，只读取图片像素、不读取标签，分别独立执行两次训练 transform。所有张量均为 `3×224×224`；49/100 对视图完全相同（0.49），与两个独立 p=0.5 水平翻转理论上约一半方向相同一致。故 smoke 通过协议实现检查，但也确认视图差异偏弱；按已批准 pilot 保留该设置，后续结果须带此限制解释。该抽样 smoke 不是训练、质量评估或调参。
+
+本机审批 JSON、audit、draft 和 frozen manifest 均未上传 Git；共享仓库只记录负责人批准、哈希摘要和 smoke 结果。组员若执行需按受控方式获取同一 frozen manifest，或由负责人分发对应安全副本，并在各自官方数据上核对 fingerprint；只拉代码分支不足以取得逐图角色清单。
