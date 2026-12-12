@@ -21,10 +21,10 @@
 | student unlabeled objective | 双视图 NT-Xent，`alpha_discovery=0.1`、temperature `0.2` | NT-Xent 用来让 hidden/unlabeled train pool 参与表征学习，符合 GCD 任务结构；两个具体超参在 Dogs 上未经验证，且不能从当前任务单推断是最优。 | 候选，四臂共享；若更改须重新冻结四臂 protocol。 |
 | KD | `alpha_kd=1`、temperature `2`；所有臂 teacher logits deterministic；head/MC 只改权重 | 这是本次机制归因的控制设计，降低 teacher soft target 与权重来源同时变化的混杂；不表示该量级在 Dogs 上已最优。 | 研究对照定义；完整 discovery 结果才回答主问题。 |
 | teacher checkpoint selection | 12 epoch 中按 selection accuracy 最大值选取；严格 `>`，并列时保留最早 epoch | 避免使用 hidden/final 标签；selection 每 known 类仅 10 个样本，且 gate 也使用同一 best selection 结果。 | 合规但噪声/多 epoch 选择偏差需报告；sanity gate 不是独立质量验证。 |
-| teacher sanity gate | accuracy 高于 `1/K`、NLL `< log(K)`、覆盖全部 known 类 | 仅使用 known selection 的均匀基线 sanity 检查；已删除无依据的 20% 线。因为和 checkpoint selection 共用 selection，不可解释为独立估计或“teacher 合格质量”的证据。 | 最低失败保护；不检验 uncertainty KD 假设。 |
+| teacher sanity gate | accuracy 高于 `1/K`、NLL `< log(K)` | 仅使用 known selection 的均匀基线 sanity 检查；已删除无依据的 20% 线。全类预测覆盖仍报告，但不作为 gate，因为 selection 每类只有 10 张且和 checkpoint selection 共用。 | 最低失败保护；不检验 uncertainty KD 假设，也不是独立质量验证。 |
 | 最终检测/聚类 | max-softmax、known coverage 95%、projection PCA 32、KMeans `n_init=10` seed 42、silhouette K=2–50 | 逐项继承项目既有 Team-A formal CIFAR discovery 配置（seed 3407 系列）；不是 Dogs 上看结果后挑选。 | 有来源的协议复用；外部域表现尚未验证。结果若 K 触及搜索上界需标记边界受限。 |
 | Selection 规模与重复选模 | 当前 draft 每个 known 类 10 张；teacher 12、student 20 个 epoch 均在同一 selection 上按最高 accuracy 选模 | 角色预算而非选模稳定性研究。重复比较小集合会产生选择偏差；sanity gate 也复用该集合。 | 仅可作为 pilot checkpoint 选择；报告逐 epoch 曲线与逐类计数，不把 best selection 指标当独立泛化证据。确认性设计需单独论证选模/确认数据预算。 |
-| 95% coverage 实现 | known coverage 目标 95% | 目标继承项目评价约定；Dogs evaluator 尚未实现，未规定 quantile/order statistic、插值与 ties 处理。 | 算法合同未闭合；实现与合成覆盖率测试通过前不能冻结/解封评价，也不能暗示有限样本保证。 |
+| 95% coverage 实现 | pooled known coverage 目标 95% | 目标继承项目评价约定；负责人接受 split-conformal order statistic：令非一致性分数为 `1-max_softmax`，取 calibration 样本升序第 `ceil((n+1)*0.95)` 个分数为阈值；阈值相等者纳入并报告实际经验 coverage。 | 算法已写入 recipe；Dogs evaluator 尚未实现，需合成测试。覆盖目标是 pooled marginal coverage，不是逐类别保证。 |
 | Auto-K 搜索上界 | silhouette 搜索 `K=2..50` | 继承现有 pipeline，不由 Dogs novel K 设定。 | K-free 但存在截断风险；命中任一边界应报告为搜索窗受限，不能称为无条件类别数估计。 |
 
 ## 发现的问题与处理
@@ -35,17 +35,17 @@
 
 ### 2. sanity gate 与 checkpoint selection 共用数据
 
-Teacher 每 epoch 按 selection accuracy 选 checkpoint，之后又在该 checkpoint 的同一 selection 指标上计算 sanity gate。这会使 gate 受到对 selection 的最大值选择影响，不能当独立泛化验证。它现在仅用于排除 chance-level/数值错误的明显异常，不用于声称 teacher 质量充分。独立 calibration role 被保留给最终 95% coverage calibration，不应用它来调 teacher 或 gate。
+Teacher 每 epoch 按 selection accuracy 选 checkpoint，之后又在该 checkpoint 的同一 selection 指标上计算 sanity gate。这会使 gate 受到对 selection 的最大值选择影响，不能当独立泛化验证。它仅用于排除 chance-level/数值错误的明显异常，不用于声称 teacher 质量充分。全类预测覆盖作为诊断报告，不再作为硬门槛。独立 calibration role 被保留给最终 95% coverage calibration，不应用它来调 teacher 或 gate。
 
 ### 3. 双视图增强可能过弱
 
 Stanford Dogs training transform 当前只有随机水平翻转；`TwoViewDataset` 对同一图像独立调用两次 transform。在独立概率 `p=0.5` 的水平翻转下，两次方向相同的概率为 0.5，其中一半通常是完全相同的输入。其余视图只左右翻转，没有颜色、光照或尺度变化。因此 NT-Xent 被启用不代表训练池一定获得足够丰富的视图监督。
 
-本审计不擅自加入 color jitter、random crop 或 blur，因为它们会改变输入协议/强度，且 Dogs 上尚无选参依据。组员启动正式 teacher/student 前应先做**不训练的 view-diversity smoke**（固定若干 training-role 图像，记录同像素比例/颜色与几何变化摘要；不读取标签），并由负责人决定：接受“保留完整画面 + flip-only”的保守候选，还是另立 photometric augmentation 候选并重新冻结配方。不要在看到 final 结果后改增强。
+本审计不擅自加入 color jitter、random crop 或 blur，因为它们会改变输入协议/强度，且 Dogs 上尚无选参依据。负责人已接受“保留完整画面 + flip-only”作为 pilot 候选。组员开始 teacher/student 前仍需做**不训练的 view-diversity smoke**（固定若干 training-role 图像，记录同像素比例/颜色与几何变化摘要；不读取标签）；若 smoke 暴露实现错误则先修复并重新冻结，不根据 final 结果改增强。
 
 ### 4. 训练超参是候选，不是项目结论
 
-架构、epoch、batch、optimizer、lr、dropout、`alpha_unc` 和 NT-Xent 权重/温度在 Dogs 上都没有收敛/敏感性证据。任务单应称“待批准 pilot 候选”，通过已知数据/资源预检后再固定。四臂必须共享这些参数；一个 seed 的结果不能晋级为确认结论。
+架构、epoch、batch、optimizer、lr、dropout、`alpha_unc` 和 NT-Xent 权重/温度在 Dogs 上都没有收敛/敏感性证据。负责人已接受这些值仅作为 pilot 候选，通过数据/资源预检后按本 recipe 固定。四臂必须共享这些参数；一个 seed 的结果不能晋级为确认结论。
 
 ### 5. 数据来源指纹需要绑定实际图像内容（本轮已补强）
 
@@ -61,7 +61,7 @@ Stanford Dogs training transform 当前只有随机水平翻转；`TwoViewDatase
 
 - 代码级：全图内容 fingerprint、训练前 audit 匹配、运行环境记录和非有限数 fail-closed 已补齐；本轮 Dogs 专项测试 68 passed，KD/uncertainty 定向回归 46 passed，编译与 diff 检查通过。仍需做真实数据 view-diversity/data-loader smoke，不得把 proposal 描述为已验证的 Dogs recipe。
 - 数据级：license/学校适用条件仍待负责人确认；manifest 保持 draft。
-- 训练级：负责人先决定 flip-only 是否可接受，并把超参明确批准为 pilot 候选；当前每类 10 张 selection 的重复选模只能支持 pilot。之后组员以官方数据运行真实 data-loader/view-diversity smoke，再安排 teacher pilot。
+- 训练级：负责人已接受 flip-only 与当前超参作为 pilot 候选；当前每类 10 张 selection 的重复选模只能支持 pilot。之后组员以官方数据运行真实 data-loader/view-diversity smoke，再安排 teacher pilot。
 - 结论级：未经多 seed 配对和完整 K-free discovery evaluation，不得声称 uncertainty KD 提升新类发现。
 
 另一个流程要求：负责人须公布唯一 protocol release commit SHA，所有组员在同一个 SHA 上生成 audit、dry-run 和训练；若代码改变则新开 protocol version。运行日志现在会自动记录 commit/dirty 状态，但训练流程仍依赖任务单要求组员使用同一个 release SHA。

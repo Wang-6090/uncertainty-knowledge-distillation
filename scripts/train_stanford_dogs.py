@@ -51,12 +51,10 @@ def teacher_quality_gate(metrics: dict, num_classes: int) -> dict:
     gate = {
         "selection_accuracy_above_uniform": metrics["known_acc"] > 1.0 / num_classes,
         "selection_nll_below_uniform": metrics["known_nll"] < math.log(num_classes),
-        "selection_classes_covered": metrics["selection_classes_covered"] == num_classes,
     }
     gate["passed"] = (
         gate["selection_accuracy_above_uniform"]
         and gate["selection_nll_below_uniform"]
-        and gate["selection_classes_covered"]
     )
     return gate
 

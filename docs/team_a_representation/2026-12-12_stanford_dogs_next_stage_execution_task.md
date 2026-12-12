@@ -15,9 +15,9 @@
 3. 每位执行人按照官方 Stanford Dogs 数据页面获取获准使用的数据包，在自己机器上解压到任意目录，并通过 `--data-root` 提供路径。需要官方图像包、annotation 包和 lists 包；本实验不需要预计算 `train_data.mat`/`test_data.mat` 特征。数据目录必须包含 `images/Images`、`annotation/Annotation`、`lists`，官方列表包括 `file_list.mat`、`train_list.mat`、`test_list.mat`。使用前运行完整性审计；如官方链接不可用，由负责人提供可信官方来源镜像及校验值，不从个人网盘或未经核验的第三方副本取代。
 4. 通过仓库中的审计脚本生成新的 draft，再由负责人填写审批记录模板；用 manifest freeze 工具生成**新的 frozen manifest**，不覆盖 draft。工具逐项比较 draft 类别划分/角色路径和 audit report，并要求审批记录绑定确切的 draft SHA-256、audit SHA-256、跨机器稳定的数据指纹、具名审批人、数据使用依据、协议批准及 teacher sanity gate 定义批准。数据指纹包含所有图像内容 hash 的 inventory digest，而不包含执行机的绝对根目录。每位组员必须在自己的官方下载数据上重跑 audit；训练入口会要求本机 audit fingerprint 与 frozen manifest 匹配。记录脚本版本、official list hash、内容 inventory digest 和 manifest SHA-256；逐图路径 manifest 通过受控方式传递，不放入 Git。
 5. 检查冻结 manifest 的角色隔离、重复/冲突处理和路径完整性。训练端只需看到 `teacher_fit`、`selection`、`calibration`、`student_known_labeled` 和 paths-only `unlabeled_train_pool`；hidden 图片不得伴随标签，final role 在训练阶段不得构造成带标签数据集。
-6. 在训练启动前明确把本单数值批准为 **pilot 候选**，或先完成有依据的预算/敏感性论证后再冻结；它们不是 Dogs 上验证过的推荐值。当前 selection 为每个 known 类 10 张，teacher/student 会跨多个 epoch 在同一小集合上选最大 accuracy，best selection 指标有重复试选偏差。若本轮仍采用，只用于 pilot checkpoint 选择；逐 epoch 曲线和逐类计数都要留档，不将 best selection 指标当独立泛化证据。sanity gate 只要求 accuracy 高于 `1/K`、NLL 优于均匀预测基线、覆盖全部 known 类；它复用 selection 数据，只能作为最低限度异常检查，不是 teacher 质量结论。
+6. 负责人已批准本单超参作为 **pilot 候选**，不是 Dogs 上验证过的推荐值。当前 selection 每个 known 类 10 张，teacher/student 会跨多个 epoch 在同一小集合上选最大 accuracy，best selection 指标有重复试选偏差；它只用于 pilot checkpoint 选择。逐 epoch 曲线与逐类计数都要留档，不将 best selection 指标当独立泛化证据。sanity gate 只要求 accuracy 高于 `1/K`、NLL 优于均匀预测基线；全类预测覆盖保留为诊断，不作硬门槛。该 gate 复用 selection 数据，只能作最低限度异常检查，不是 teacher 质量结论。
 7. 对冻结 manifest 运行只读审计、完整四臂 dry-run、合成输入的 teacher/student 前后向 GPU smoke；检查显存、非有限 loss/gradient、配置差异和输出目录。若这些检查未通过，不得开始正式训练。
-8. 在冻结设置前做无标签双视图差异 smoke。当前增强只有随机水平翻转，两次独立采样约一半会得到相同方向；记录少量 training-role 图像的同像素比例及变换摘要，再由负责人明确接受 flip-only 候选或重新预注册 photometric augmentation。不可看 final 结果后更改。
+8. 负责人已接受当前 flip-only 用于 pilot。开始 teacher/student 前仍要做无标签双视图差异 smoke：记录少量 training-role 图像的同像素比例及变换摘要；若发现实现错误先修复并重新冻结，不按 final 结果更改增强。
 
 **任何一项未完成都停在 preflight 阶段，不启动长训练。** 当前脚本不会做 final evaluation；Team C 的独立 sealed evaluation runner 是训练结果解封前的另一个必需交付。
 
@@ -81,9 +81,9 @@
 - Auto-K：silhouette，搜索 `K=2..50`；范围继承项目现有 pipeline，不按本 split novel 数设定。不把 novel 类数量、标签或 per-class 结果输入候选生成、K 选择或参数选择。若所选 K 落在 2 或 50 边界，标注为搜索范围受限。
 - 报告 known 分类、AUROC/AUPR/FPR95/拒识、候选数量/覆盖/污染、Auto-K 估计及事后绝对误差、候选聚类 ACC/NMI/ARI；逐 seed 报告，再做配对差异。单 seed 只能称 pilot/screen。
 
-这是绑定在当前候选配方中的 evaluation 设计，不代表评价合同已冻结；当前尚无 Stanford Dogs sealed evaluation runner。Team C 必须在 final role 解封前交付独立 runner、标签隔离审计和汇总输出检查。
+评价算法合同已由负责人预先确定并写入共享 recipe；当前尚无 Stanford Dogs sealed evaluation runner，因此仍未实现/验证。Team C 必须在 final role 解封前交付独立 runner、标签隔离审计和汇总输出检查。
 
-**另一个未闭合项：**“95% coverage”目前只定义目标，没有定义有限样本 quantile/order-statistic、插值与 ties 处理。Team C 实现 evaluator 时必须先固定算法，并用合成分数验证经验 coverage 与边界行为；在此之前不得把评价合同称为完整冻结。`K=2..50` 虽沿用已有范围且保持 K-free，但命中任一边界只能报告为搜索窗受限。
+负责人已接受用 pooled split-conformal order statistic 定义 95% known coverage：令非一致性为 `1-max_softmax`，阈值取 calibration 非一致性升序第 `ceil((n+1)*0.95)` 项，等于阈值的样本纳入，并报告实际经验 coverage。它不是逐类别 coverage 保证。Team C 实现 evaluator 时须用合成分数验证索引、方向和 ties；在测试通过前不得解封 final。`K=2..50` 虽沿用已有范围且保持 K-free，但命中任一边界只能报告为搜索窗受限。
 
 ## 执行顺序与命令模板
 
@@ -160,5 +160,5 @@ python scripts/train_stanford_dogs.py student \
 
 - 已有训练入口、teacher sanity gate/checkpoint pairing 校验、四臂 recipe validator、known-only selection 指标和候选 Auto-K evaluation contract；本轮 Dogs 专项测试 **68 passed**，KD/uncertainty 定向回归 **46 passed**。前者不覆盖真实图像/GPU训练，也不代表 evaluation runner 已完成。
 - 训练 runner 尚未在真实 Dogs 图像或 GPU 上完成 smoke/训练。
-- 当前 manifest 仍为 draft；数据许可确认、负责人填写审批记录、flip-only 视图增强是否足够的决定以及 Team C sealed evaluation runner 均待完成。frozen manifest 的受控生成工具已实现，但没有审批凭据时不会产出 frozen 文件；训练前还必须用本机完整图像 inventory audit 与冻结指纹匹配。
+- 当前 manifest 仍为 draft；数据使用条件确认、负责人填写正式 manifest 审批记录、真实数据 view-diversity smoke 以及 Team C sealed evaluation runner 均待完成。负责人已接受 flip-only 和当前超参用于 pilot，但该决定不替代数据使用确认或 manifest 冻结；训练前还必须用本机完整图像 inventory audit 与冻结指纹匹配。
 - 本任务单是给组员拆分下一阶段工作的操作规格，不构成 final evaluation 解封或自动启动训练授权。验证过的代码与文档已发布到指定分支；数据图片和逐图 manifest 未上传。

@@ -163,10 +163,10 @@ def test_repeat_to_length_exposes_full_two_view_epoch_with_stable_known_targets(
     ]
 
 
-def test_teacher_quality_gate_requires_accuracy_nll_and_full_known_coverage():
+def test_teacher_sanity_gate_checks_only_above_uniform_accuracy_and_nll():
     passing = {
         "known_acc": 0.25, "known_nll": 3.0,
-        "selection_classes_covered": 72,
+        "selection_classes_covered": 12,
     }
     assert teacher_quality_gate(passing, 72)["passed"] is True
     assert teacher_quality_gate(
@@ -175,16 +175,18 @@ def test_teacher_quality_gate_requires_accuracy_nll_and_full_known_coverage():
     assert teacher_quality_gate(
         {**passing, "known_nll": 5.0}, 72
     )["passed"] is False
+    # Class coverage is still reported as a diagnostic, but is not a hard gate
+    # on a small selection set.
     assert teacher_quality_gate(
-        {**passing, "selection_classes_covered": 71}, 72
-    )["passed"] is False
+        {**passing, "selection_classes_covered": 0}, 72
+    )["passed"] is True
 
 
 def test_teacher_sanity_gate_has_no_arbitrary_twenty_percent_cutoff():
     metrics = {
         "known_acc": 0.02,
         "known_nll": 3.0,
-        "selection_classes_covered": 72,
+        "selection_classes_covered": 0,
     }
     result = teacher_quality_gate(metrics, 72)
     assert result["selection_accuracy_above_uniform"] is True

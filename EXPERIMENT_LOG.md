@@ -10927,3 +10927,10 @@ CPF-SimGCD 的固定总类别数先验与中期材料的 Auto-K 边界不符，�
 实现层补强：数据审计新增全图像内容 inventory digest，跨机 fingerprint 绑定相对路径与图像字节并排除机器绝对根目录；训练入口要求执行人本机 audit 与 frozen manifest fingerprint 相符。训练端校验 num_workers 与 recipe 一致，提前校验 teacher recipe，并对非有限训练/selection 标量和 logits fail-closed；teacher/student 运行记录新增 Git revision/dirty 状态、Python/PyTorch/CUDA/device 元数据。更新任务单与合同，清除旧合同中“trainer 尚未实现”、旧测试数字和“evaluation 已冻结”的过时表述。
 
 验证：Python compile 通过；Dogs 专项测试 `68 passed`；`tests/test_uncertainty_kd.py` 与 `tests/test_teacher_uncertainty_alignment.py` 定向回归 `46 passed`；`git diff --check` 通过。首次测试命令误用了仓库不存在的旧测试文件名，未运行测试，随后按实际文件列表重跑并得到以上结果。未读取 Dogs 图像/标签，未做真实 GPU/data-loader smoke，未训练或解封 final evaluation。代码与记录本轮尚待提交推送。
+### 2026-12-12：负责人批准 Dogs pilot 候选协议
+
+负责人确认接受当前 Stanford Dogs 四臂设置作为 pilot，不视为 Dogs 最优或确认性配方；接受保留 full-frame + flip-only 增强。每类 10 张 selection 继续用于 known-accuracy checkpoint selection，best 指标只作 pilot 选择，不作独立泛化证明；全类预测覆盖改为记录性诊断，不作为 teacher hard gate。teacher sanity gate 仅检查高于均匀基线 accuracy、优于均匀 NLL 与数值/配置完整性。
+
+负责人同时批准 pooled split-conformal 95% known-coverage 规则：非一致性 `1-max_softmax`，取 calibration 非一致性升序第 `ceil((n+1)*0.95)` 项为阈值；边界 ties 纳入并报告经验覆盖率。该规则是 exchangeability 假设下的 pooled marginal coverage，不保证逐类别覆盖。已把规则字段写入共享 discovery recipe；sealed evaluator 仍须由 Team C 实现并以合成数据测试后方可解封 final。正式 manifest 审批模板保持未填写，数据使用依据确认、manifest 冻结和真实数据 view/data-loader smoke 仍待完成；本次批准不启动训练。
+
+验证：Dogs 专项测试 `68 passed`，Python compile 通过。未读取真实 Dogs 图像/标签，未训练/解封 final。详见设置依据审计与下一阶段执行任务单。
