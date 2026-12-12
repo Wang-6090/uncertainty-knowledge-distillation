@@ -17,6 +17,12 @@
 
 这是**单 split、单 seed 的 pilot**，用于检查流程和初步比较，不能据此宣称方法已被确认有效。当前训练参数和 flip-only 增强是负责人批准的 pilot 配置，不是 Dogs 上验证出的最优设置。
 
+## 新 teacher-budget pilot 配置
+
+原 `dogs-four-arm-v1-pilot` 的 teacher 在 12 epochs 后未通过 NLL sanity gate，因此不能直接继续跑 student。新的探索协议写在仓库根目录 [`STANFORD_DOGS_PILOT_B_CONFIG.json`](STANFORD_DOGS_PILOT_B_CONFIG.json)，协议编号为 `dogs-four-arm-v1-pilot-b`。它只把 teacher 预算改为 30 epochs，其他数据角色、student 预算、四个 arm、KD treatment 和 Auto-K 规则保持不变。四个 arm 必须全部保留；head uncertainty 的 ESS 接近 1 时作为结果诊断，不事后删除该对照。
+
+这是新一轮 pilot，不能与 12 epoch 失败记录混称。执行命令需要显式传 `--teacher-epochs 30`；teacher 和四个 student 命令必须使用同一个值。负责人批准该新 protocol 后，才可按下面阶段重新执行 A–F；不能使用失败 teacher 直接启动 student。
+
 ## 2. 负责人已完成的准备
 
 - 确认本项目 pilot 的数据使用条件，并批准四臂配方和 full-frame + flip-only 输入方案。

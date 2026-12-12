@@ -1,0 +1,75 @@
+{
+  "protocol_id": "dogs-four-arm-v1-pilot-b",
+  "purpose": "Exploratory teacher-budget extension after the registered 12-epoch Dogs pilot failed its known-only NLL sanity gate.",
+  "status": "candidate; requires lead approval before execution",
+  "data_protocol": {
+    "manifest_file": "frozen_20261212_dogs_four_arm_v1_pilot.json",
+    "known_classes": 72,
+    "novel_classes": 48,
+    "split_and_roles": "unchanged from the frozen pilot manifest",
+    "input": "full-frame aspect-preserving resize and center pad to 224; no bounding boxes",
+    "augmentation": "random horizontal flip only"
+  },
+  "teacher": {
+    "backbone": "resnet34",
+    "pretrained": false,
+    "epochs": 30,
+    "batch_size": 32,
+    "optimizer": "AdamW",
+    "learning_rate": 0.001,
+    "weight_decay": 0.0001,
+    "dropout": 0.2,
+    "objective": "known CE plus confidence uncertainty alignment",
+    "alpha_unc": 0.1,
+    "checkpoint_selection": "highest known selection accuracy",
+    "sanity_gate": {
+      "accuracy": "> 1 / K",
+      "nll": "< log(K)",
+      "nonfinite_or_mismatch": "fail closed"
+    }
+  },
+  "students": {
+    "backbone": "resnet18",
+    "pretrained": false,
+    "epochs": 20,
+    "batch_size": 32,
+    "optimizer": "AdamW",
+    "learning_rate": 0.001,
+    "weight_decay": 0.0001,
+    "alpha_discovery": 0.1,
+    "discovery_loss": "NT-Xent",
+    "discovery_temperature": 0.2,
+    "teacher_epochs_argument": 30,
+    "arms": [
+      "ce",
+      "standard_kd",
+      "head_uncertainty_kd",
+      "mc_epistemic_kd"
+    ],
+    "shared_teacher_logits": "deterministic",
+    "kd_temperature": 2.0,
+    "mc_samples": 4,
+    "uncertainty_weight_mode": "mean_normalized",
+    "other_auxiliaries": "disabled"
+  },
+  "evaluation": {
+    "score": "known-only max_softmax",
+    "coverage": "pooled split-conformal 95 percent known coverage",
+    "cluster_feature": "projection_pca",
+    "pca_dim": 32,
+    "cluster": "KMeans n_init=10 random_state=42",
+    "auto_k": "silhouette K=2..50; report boundary-limited selections",
+    "final_labels": "sealed until all checkpoints, recipe, evaluator and outputs are frozen"
+  },
+  "interpretation": {
+    "teacher_budget_change": "only registered treatment relative to pilot-v1",
+    "head_arm": "retain as a predeclared comparator; report high ESS or near-uniform weighting as a diagnostic",
+    "pilot_limit": "single exploratory budget extension; not confirmation of uncertainty-KD benefit"
+  },
+  "required_before_run": [
+    "lead approves this new protocol id and 30-epoch budget",
+    "execution environment uses the same frozen manifest and code release",
+    "real data loader/GPU smoke passes",
+    "sealed evaluator implementation and synthetic tests are reviewed"
+  ]
+}

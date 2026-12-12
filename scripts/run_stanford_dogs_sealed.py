@@ -18,10 +18,10 @@ from novel_discovery.stanford_dogs_recipe import (
 from scripts.inspect_stanford_dogs_training_protocol import summarize_training_protocol
 
 
-def dry_run(data_root: Path, manifest: Path, output_dir: Path, seed: int, teacher_checkpoint: str) -> dict:
+def dry_run(data_root: Path, manifest: Path, output_dir: Path, seed: int, teacher_checkpoint: str, teacher_epochs: int = 12) -> dict:
     if output_dir.exists():
         raise FileExistsError("refusing to reuse a runner output directory")
-    arms = build_paired_recipe_template(manifest, seed=seed, teacher_checkpoint=teacher_checkpoint)
+    arms = build_paired_recipe_template(manifest, seed=seed, teacher_checkpoint=teacher_checkpoint, teacher_epochs=teacher_epochs)
     recipe_digest = hashlib.sha256(
         json.dumps(arms, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
@@ -77,9 +77,10 @@ def main() -> None:
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--teacher-checkpoint", required=True)
+    parser.add_argument("--teacher-epochs", type=int, default=12)
     parser.add_argument("--dry-run", action="store_true", required=True)
     args = parser.parse_args()
-    print(json.dumps(dry_run(args.data_root, args.manifest, args.output_dir, args.seed, args.teacher_checkpoint), indent=2, sort_keys=True))
+    print(json.dumps(dry_run(args.data_root, args.manifest, args.output_dir, args.seed, args.teacher_checkpoint, args.teacher_epochs), indent=2, sort_keys=True))
 
 
 if __name__ == "__main__":
