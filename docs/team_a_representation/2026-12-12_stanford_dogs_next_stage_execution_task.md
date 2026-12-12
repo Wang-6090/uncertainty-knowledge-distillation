@@ -81,9 +81,9 @@
 - Auto-K：silhouette，搜索 `K=2..50`；范围继承项目现有 pipeline，不按本 split novel 数设定。不把 novel 类数量、标签或 per-class 结果输入候选生成、K 选择或参数选择。若所选 K 落在 2 或 50 边界，标注为搜索范围受限。
 - 报告 known 分类、AUROC/AUPR/FPR95/拒识、候选数量/覆盖/污染、Auto-K 估计及事后绝对误差、候选聚类 ACC/NMI/ARI；逐 seed 报告，再做配对差异。单 seed 只能称 pilot/screen。
 
-评价算法合同已由负责人预先确定并写入共享 recipe；当前尚无 Stanford Dogs sealed evaluation runner，因此仍未实现/验证。Team C 必须在 final role 解封前交付独立 runner、标签隔离审计和汇总输出检查。
+评价算法合同已由负责人预先确定并写入共享 recipe；当前尚无 Stanford Dogs sealed evaluation runner，因此仍未实现/验证。单一执行人必须在训练前交付独立 runner、标签隔离审计和汇总输出检查。
 
-负责人已接受用 pooled split-conformal order statistic 定义 95% known coverage：令非一致性为 `1-max_softmax`，阈值取 calibration 非一致性升序第 `ceil((n+1)*0.95)` 项，等于阈值的样本纳入，并报告实际经验 coverage。它不是逐类别 coverage 保证。Team C 实现 evaluator 时须用合成分数验证索引、方向和 ties；在测试通过前不得解封 final。`K=2..50` 虽沿用已有范围且保持 K-free，但命中任一边界只能报告为搜索窗受限。
+负责人已接受用 pooled split-conformal order statistic 定义 95% known coverage：令非一致性为 `1-max_softmax`，阈值取 calibration 非一致性升序第 `ceil((n+1)*0.95)` 项，等于阈值的样本纳入，并报告实际经验 coverage。它不是逐类别 coverage 保证。执行人实现 evaluator 时须用合成分数验证索引、方向和 ties；在测试通过前不得解封 final。`K=2..50` 虽沿用已有范围且保持 K-free，但命中任一边界只能报告为搜索窗受限。
 
 ## 执行顺序与命令模板
 
@@ -146,14 +146,13 @@ python scripts/train_stanford_dogs.py student \
 4. Teacher 每 epoch 训练摘要和 known selection 指标、选择 epoch、teacher gate 各子条件与 pass/fail、teacher checkpoint SHA-256。
 5. 每个 student 每 epoch 的 known selection 指标与训练损失、权重动态范围/ESS、选择 epoch、checkpoint SHA-256、teacher hash。
 6. 所有失败、异常、重启和资源信息；失败不删除，不覆盖，不根据 final 结果返工调参。
-7. 训练冻结证明和 Team C sealed evaluation runner 的独立版本/hash。只有这些冻结后才能解封 final evaluation 一次。
+7. 训练冻结证明和 sealed evaluation runner 的独立版本/hash。只有这些冻结后才能解封 final evaluation 一次。
 
 ## 停止条件与责任边界
 
 - **数据/负责人**：许可或数据来源未核实、manifest 仍为 draft、角色隔离审计失败、图像缺失/冲突无法解释时停止，不训练。
-- **Team A/代码**：dry-run arm 差异超过三个 treatment、训练代码 smoke 出错、recipe/hash 不一致、输出目录已存在时停止并留档。
-- **Team B/teacher**：teacher gate 任一项失败或出现非有限数时停止，不跑 student 四臂，不使用未知类结果挑教师。
-- **Team C/evaluation**：实现 independent sealed Auto-K runner、final-label isolation audit 和只输出注册汇总的结果接口；训练完成但该 runner 未审计前不读取 final labels。
+- **执行人/代码与 teacher**：dry-run arm 差异超过三个 treatment、训练代码 smoke 出错、recipe/hash 不一致、输出目录已存在、teacher sanity gate 失败或出现非有限数时停止并留档；不使用 novel/final 结果挑教师。
+- **执行人/evaluation**：独立 sealed Auto-K runner、final-label isolation audit 或汇总白名单任一未完成/未审计前，不读取 final labels。
 - **实验解释**：任何一个 seed 或单一指标改善都不等于“不确定性 KD 改善新类发现”；需联合审视检测、候选池、Auto-K 和聚类结果，并按配对 seed 报告。
 
 ## 单一执行人的工作顺序与验收交付
