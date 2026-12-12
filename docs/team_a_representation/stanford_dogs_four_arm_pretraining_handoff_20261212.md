@@ -59,7 +59,7 @@ Teacher 只设最低限度的 known-only sanity gate：selection accuracy 高于
 - 已有：manifest-gated role loader、known/hidden pipeline batch adapter、hidden label isolation、full-frame transform、四臂 candidate recipe validator、KD logits/weight source 解耦和 MC RNG 隔离、dry-run arm-diff summary。
 - 已完成：负责人确认本项目 pilot 使用条件，批准 pilot recipe；本机 frozen manifest 已生成且 fingerprint 与本机 audit 匹配，read-only protocol preflight 通过；真实图像 flip-only view smoke 完成。Frozen manifest SHA-256 为 `AED0C44FEE00543CBBDECF70D65E247999BFFF2141C62E5E67D96AC6E61EA00A`，但文件只在负责人本机，须受控分发给执行人。
 - 尚待实现/验证：真实 GPU 合成前后向 smoke、真实训练数据 batch/GPU smoke、独立 Dogs sealed Auto-K evaluation runner。Dogs teacher/student runner 已实现且通过 synthetic 测试，尚未真实训练。
-- Team B 承接真实 loader/GPU smoke 后的 teacher pilot 和 known-only 质量报告；gate 失败立即停止。Team C 承接 evaluator、conformal threshold/ties 测试和标签隔离审计；不得在训练/配置冻结前读取 final role。Team A/负责人维护 paired recipe，并在 B gate 通过后运行四臂 student pilot、归因和总协调。
+- 本轮先由一名执行人端到端完成：真实 loader/GPU smoke；训练前实现并测试 sealed evaluator；teacher pilot；四臂 student pilot；冻结模型与配置；最后经负责人确认后进行一次 sealed evaluation。任一阶段 gate 失败即暂停并报告，不自行读取 final labels 或改参数。负责人负责受控提供 frozen manifest、确认 release SHA 和最终解封。
 
 ## 当前状态
 

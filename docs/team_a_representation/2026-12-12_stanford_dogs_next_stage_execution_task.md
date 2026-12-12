@@ -2,15 +2,15 @@
 
 ## 本阶段目标
 
-把 Stanford Dogs 四臂新类发现实验从“代码已准备、协议候选已写明”推进到“组员可从共享 GitHub 分支取得代码，并在各自获准的机器上按同一协议运行”。本阶段先发布可复现代码快照、核查数据来源/使用条件、生成并冻结训练角色 manifest、运行不训练的 preflight 与 GPU smoke；通过后再运行 teacher 和四个 student arm。训练完成后冻结 checkpoint 与配置，再由独立 evaluation 任务实现并运行 sealed Auto-K 评价。
+把 Stanford Dogs 四臂新类发现 pilot 从准备阶段推进到可复现执行。本阶段由一名执行人按顺序完成本机数据核对、真实数据/GPU preflight、sealed evaluator 实现与冻结、teacher pilot、四臂 student pilot，最后在模型和评价规则冻结后进行一次 sealed evaluation。各阶段有明确停止条件；不得提前读取 final labels。
 
 研究问题是：在相同的已知类监督、教师确定性 logits 和无标签双视图表征目标下，head uncertainty-KD 或 MC epistemic-KD 是否比 standard-KD 改善完整新类发现结果。四臂是一个受控候选方案，不预设不确定性蒸馏有效。
 
 ## 当前阻塞与开工条件
 
-现有 Stanford Dogs manifest 状态为 draft，训练入口会拒绝它；不得通过改写 `status` 字符串绕过冻结检查。当前代码与任务单已发布到共享分支。开始真实训练前，负责人需要：
+负责人已确认 pilot 数据使用条件、批准候选 recipe 并在本机冻结 manifest。执行人开工前仍须按下列要求拿到一致代码与冻结输入；不得通过改写 `status` 字符串绕过冻结检查。
 
-1. 负责人先公布本次冻结的 protocol release commit SHA；所有组员必须 checkout 同一个 SHA，并在运行记录中保存 `git rev-parse HEAD` 与 dirty 状态。若训练代码/配方有任何变化，需重新审阅 recipe 并发布新的 release SHA，不能让不同 commit 混在同一配对实验中。Dogs 数据、manifest 与其他实验产物不得上传到仓库。
+1. 执行人 checkout 负责人发放的唯一 protocol release commit，并记录 `git rev-parse HEAD` 与 dirty 状态。Dogs 训练代码基线为 `7d4c32727aa115f56a8860c813a932d2c6dca102`；执行前若代码有变化，负责人须指定包含该实现的最新 release SHA。若训练代码/配方变化，先重新审阅并产生新 release；不能让不同 commit 混在同一配对实验中。Dogs 图片、逐图 manifest 与其他实验产物不得放入公开 GitHub 仓库。
 2. 核对 Stanford Dogs 的数据来源、许可/学校要求及可用于本项目训练的条件，并记录核查结论。官方数据页与 README 当前没有给出清楚、独立的图像再使用许可，不能由“可以下载”推断训练已获准；原始图片、标注、checkpoint 不提交到 Git 或远端。
 3. 每位执行人按照官方 Stanford Dogs 数据页面获取获准使用的数据包，在自己机器上解压到任意目录，并通过 `--data-root` 提供路径。需要官方图像包、annotation 包和 lists 包；本实验不需要预计算 `train_data.mat`/`test_data.mat` 特征。数据目录必须包含 `images/Images`、`annotation/Annotation`、`lists`，官方列表包括 `file_list.mat`、`train_list.mat`、`test_list.mat`。使用前运行完整性审计；如官方链接不可用，由负责人提供可信官方来源镜像及校验值，不从个人网盘或未经核验的第三方副本取代。
 4. 通过仓库中的审计脚本生成新的 draft，再由负责人填写审批记录模板；用 manifest freeze 工具生成**新的 frozen manifest**，不覆盖 draft。工具逐项比较 draft 类别划分/角色路径和 audit report，并要求审批记录绑定确切的 draft SHA-256、audit SHA-256、跨机器稳定的数据指纹、具名审批人、数据使用依据、协议批准及 teacher sanity gate 定义批准。数据指纹包含所有图像内容 hash 的 inventory digest，而不包含执行机的绝对根目录。每位组员必须在自己的官方下载数据上重跑 audit；训练入口会要求本机 audit fingerprint 与 frozen manifest 匹配。记录脚本版本、official list hash、内容 inventory digest 和 manifest SHA-256；逐图路径 manifest 通过受控方式传递，不放入 Git。
@@ -19,7 +19,7 @@
 7. 对冻结 manifest 运行只读审计、完整四臂 dry-run、合成输入的 teacher/student 前后向 GPU smoke；检查显存、非有限 loss/gradient、配置差异和输出目录。若这些检查未通过，不得开始正式训练。
 8. 负责人已接受当前 flip-only 用于 pilot。开始 teacher/student 前仍要做无标签双视图差异 smoke：记录少量 training-role 图像的同像素比例及变换摘要；若发现实现错误先修复并重新冻结，不按 final 结果更改增强。
 
-**任何一项未完成都停在 preflight 阶段，不启动长训练。** 当前脚本不会做 final evaluation；Team C 的独立 sealed evaluation runner 是训练结果解封前的另一个必需交付。
+**任何一项未完成都停在对应阶段，不启动后续长训练或解封 final。** 执行人先实现并审计 sealed evaluation runner，再开始训练；runner 只能在模型、配置和代码冻结后读取 final role 一次。
 
 ## 需要的数据与共享获取方式
 
@@ -156,13 +156,35 @@ python scripts/train_stanford_dogs.py student \
 - **Team C/evaluation**：实现 independent sealed Auto-K runner、final-label isolation audit 和只输出注册汇总的结果接口；训练完成但该 runner 未审计前不读取 final labels。
 - **实验解释**：任何一个 seed 或单一指标改善都不等于“不确定性 KD 改善新类发现”；需联合审视检测、候选池、Auto-K 和聚类结果，并按配对 seed 报告。
 
+## 单一执行人的工作顺序与验收交付
+
+本轮先由**一名执行人端到端负责**，不拆分 B/C。执行人按以下顺序提交阶段产物给负责人审阅；阶段 gate 未过不得进入下一阶段。
+
+1. **获取代码和冻结输入：**checkout 上述 release commit；负责人通过学校认可的受限文件共享提供 frozen manifest。执行人不得从公开 GitHub 获取逐图 manifest，也不得把数据/manifest再上传到仓库。执行人按官方来源准备自己的数据副本，运行 audit 并核对 fingerprint 与 manifest 完全一致；不一致即停止。
+2. **数据与运行 smoke：**运行 read-only protocol preflight；完成真实数据短 batch loader、双视图与 GPU 前后向 smoke，不写正式 checkpoint。提交 audit 摘要、fingerprint、配置 dry-run、显存/耗时、环境和异常记录。通过后才能继续。
+3. **先实现 sealed evaluator：**在不读取 final labels 的前提下完成独立 evaluation runner，落实 pooled split-conformal 95% coverage（`1-max_softmax`、order statistic、ties 归属及经验 coverage）、K-free Auto-K、边界标记、final-label 隔离和汇总白名单。用 synthetic fixtures 覆盖边界、ties、无 novel-K 输入与标签不可见；冻结 evaluator commit/hash 后交负责人审阅。此步骤必须先于训练和任何 final 解封。
+4. **Teacher pilot：**只用 `teacher_fit`，按 known-only selection 选 checkpoint；记录逐 epoch accuracy/NLL/ECE、类别覆盖诊断、sanity gate、checkpoint hash 与运行环境。accuracy/NLL gate 失败或出现非有限数即停止，不运行 student。
+5. **Student 四臂 pilot：**同一 frozen teacher、seed、split、初始化、预算和 discovery loss，运行 CE、standard-KD、head uncertainty-KD、MC epistemic-KD。提交完整 run ledger、逐 epoch 指标/损失/KD 权重动态范围与 ESS、checkpoint hashes、失败记录。禁止根据 novel/final 结果改参数或选 checkpoint。
+6. **冻结后评价：**先冻结四臂 checkpoint、recipe、evaluator commit 和全部阈值/聚类参数；负责人确认后只运行一次 sealed final evaluation。只输出预注册汇总指标；final 结果不回流调参。
+
+**执行人最终交付：**代码/evaluator commit、audit/fingerprint 摘要、preflight 报告、teacher/student run ledger 和 checkpoint hash、冻结证明、sealed evaluation 汇总及异常记录。图片和含逐图路径文件不进 GitHub。
+
+## 负责人交给执行人的材料清单
+
+通过 GitHub/仓库分支给代码，不要把图片放入仓库；给执行人指定一个明确 commit SHA。执行人需要先读：
+
+1. 本文件 [`2026-12-12_stanford_dogs_next_stage_execution_task.md`](2026-12-12_stanford_dogs_next_stage_execution_task.md)：主操作步骤、命令、gate 和最终交付清单。
+2. [`stanford_dogs_four_arm_pretraining_handoff_20261212.md`](stanford_dogs_four_arm_pretraining_handoff_20261212.md)：研究问题、四臂定义、配方和结果解释边界。
+3. [`stanford_dogs_setting_basis_audit_20261212.md`](stanford_dogs_setting_basis_audit_20261212.md)：每项设置的来由、pilot 限制和已审计风险。
+4. [`external_validation_rationale_cifar_dogs_20261212.md`](external_validation_rationale_cifar_dogs_20261212.md)：Dogs 相对 CIFAR/CUB 的定位、ImageNet 来源和使用条件记录。
+
+另通过**学校认可且访问受限的文件共享**单独提供 frozen manifest：`frozen_20261212_dogs_four_arm_v1_pilot.json`，SHA-256 `AED0C44FEE00543CBBDECF70D65E247999BFFF2141C62E5E67D96AC6E61EA00A`。不要把它放进公开仓库；它包含逐图相对路径与 known 标签角色。优先让执行人自己从官方来源取得 Dogs 数据，不发图片压缩包。审批 JSON 和负责人的 audit report 不必分发；执行人需要在自己的数据上运行 audit，再与 manifest fingerprint 比对。若使用 GitHub 受限仓库/Release 附件，必须先确认仓库为 private、只有该执行人和必要成员有权限，且数据来源条款允许分享派生的路径/角色 manifest；否则用学校网盘或受限云盘。压缩包可用于传输，但应加密并通过另一渠道交付密码；压缩本身不构成访问控制。
+
 ## 当前交付状态
 
 - 已有训练入口、teacher sanity gate/checkpoint pairing 校验、四臂 recipe validator、known-only selection 指标和候选 Auto-K evaluation contract；本轮 Dogs 专项测试 **68 passed**，KD/uncertainty 定向回归 **46 passed**。前者不覆盖真实图像/GPU训练，也不代表 evaluation runner 已完成。
 - 负责人已确认数据使用符合学校/项目要求，并批准当前 recipe 与 flip-only 仅用于 pilot。已在负责人本机生成 frozen manifest：SHA-256 `AED0C44FEE00543CBBDECF70D65E247999BFFF2141C62E5E67D96AC6E61EA00A`；本机数据 fingerprint 为 `E0703082805AE88F8064F013832BB41B058B1E724B3A4BAD8DCA78FDBE1DB4C1`。审批 JSON、audit、draft 和 frozen manifest 均未上传 Git。
 - 本机 frozen manifest 的 fingerprint 校验与 read-only protocol preflight 通过；100 张 hidden training-role 图像的 view smoke 输入均为 `3×224×224`，49 对双视图完全相同，和 flip-only 机制相符。尚未做真实 GPU 前后向、真实训练 batch smoke 或任何训练。
-- **组员开工前的负责人动作：**将本单代码 commit SHA `7d4c32727aa115f56a8860c813a932d2c6dca102` 定为共同 protocol release；通过受控方式把该 frozen manifest 交给执行人（不得推送逐图 manifest 到 Git），并要求每位执行人在自己获准的数据副本上重跑 audit，确认 fingerprint 完全一致。否则组员只有代码，没有角色清单，不能运行。
-- **Team B：**在共同 release 与 frozen manifest 到位后，先运行真实数据 loader/GPU smoke，再按 teacher recipe 做 pilot teacher fit；提交逐 epoch known-only selection 指标、gate 子项、类别覆盖诊断、checkpoint/hash、环境和失败记录。gate 失败则停止，不启动 student 四臂。
-- **Team C：**在 final role 解封前实现独立 sealed evaluator；按已批准 split-conformal 95% pooled coverage 规则处理 `1-max_softmax` 阈值和 ties，固定 Auto-K/KMeans 流程；补充 synthetic 边界/ties 测试、标签隔离审计和仅汇总输出检查。交付经审计的代码 commit/hash，不读取 final labels 做开发调参。
-- **Team A/负责人：**维护配对 recipe 与 student runner；Team B gate 和 smoke 通过后，按同 seed、同 teacher 跑四个 student arms，保存配方与训练记录。四臂训练结果冻结且 Team C evaluator 审计通过后，负责人再安排一次 sealed final evaluation。
+- **本轮一名执行人：**按上方六阶段顺序完成全部工作，包括 evaluator 开发、teacher 与四臂 student pilot、冻结及最后一次 sealed evaluation；每阶段向负责人交付记录并过 gate 后再继续。
+- **负责人：**提供受控 frozen manifest，确认指定 release SHA 与共享 recipe；审阅 evaluator/teacher gate/四臂冻结证明，批准 final 一次性解封。执行人不自行扩大数据用途或更改实验问题。
 - 当前 frozen manifest 只在负责人本机；训练和 final evaluation 均未开始。完成上述受控交接与 smoke 前，不启动长训练或解封 final。
