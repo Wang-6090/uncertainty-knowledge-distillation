@@ -10959,3 +10959,10 @@ CPF-SimGCD 的固定总类别数先验与中期材料的 Auto-K 边界不符，�
 pilot-B 只将 teacher 预算改为 30 epochs；数据 manifest、72/48 split、teacher/student 架构、优化器、损失、student 20 epochs、四个 arms、确定性 teacher logits、MC 4 passes、Auto-K/KMeans 和 sealed 规则保持不变。四个 student arms 全部保留，head uncertainty 的高 ESS 作为诊断，不能看结果后删除对照。代码 recipe/runner 新增显式 `--teacher-epochs` 参数，默认仍为 12；pilot-B 的 teacher 与 student 命令必须统一传 `--teacher-epochs 30`，避免协议漂移。
 
 验证：Dogs recipe/runner 定向测试 `30 passed`，相关脚本 py_compile 通过，JSON 配置可解析。pilot-B 仍是新的探索性 pilot，需负责人批准后再运行；不使用失败 teacher 直接启动 student，不把 pilot-B 与原 12 epoch 结果合并为同一实验。
+### 2026-12-12：复核 LKY 分支并提取可复用拒识诊断
+
+只读检查 `origin/lky`（`fb6775f`）后，没有把其整体合并到当前 `codex/wxy-3407-audit`：该分支包含大量旧协议文件重排，`discovery_selection.py` 是未接入当前 `train.py discover` 合同的独立实验 API，正式 runner 还依赖旧的 CIFAR ImageFolder、训练预算和产物布局。直接复制会形成两套候选选择语义，并不能解决 Stanford Dogs Pilot-B 的 teacher gate 问题。
+
+保留的有效结论来自其 CIFAR-100 Team-B formal report：三 seed 下 `scratch_cnn` 与 `shared_backbone` 拒识器没有稳定优势（AUROC `0.5370 ± 0.0061` vs `0.5324 ± 0.0144`，候选池未知召回 `0.0467 ± 0.0008` vs `0.0439 ± 0.0015`）；主要瓶颈是已知/未知风险分数重叠和未知漏检，而不是候选池内聚类器。报告还区分了“阈值数值稳定”和“阈值附近样本成员稳定”，后者跨 seed 约 13% 翻转。未知标签只用于事后报告，未用于训练、阈值校准、候选选择或 Auto-K。
+
+新建 [`docs/team_bc_branch_review/lky_formal_rejection_extract_20261212.md`](docs/team_bc_branch_review/lky_formal_rejection_extract_20261212.md) 记录来源、可复用原则、当前分支对应工具和明确不移植的文件。当前分支已有阈值 bootstrap、候选池污染审计、label-free frozen-pool schema 和 Auto-K 稳定性诊断，因此本轮不重复移植代码、不改变 Dogs Pilot-A/B 协议、不启动 student 训练。
