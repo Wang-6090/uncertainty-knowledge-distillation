@@ -6,7 +6,7 @@
 
 同时对 ResNet-34 teacher + ResNet-18 student 做 224×224 合成 batch CUDA smoke（RTX 4060 Laptop，峰值约 612 MiB）：CE/KD/NT-Xent 均有限，uncertainty weighting 生效。细查发现学生 pipeline 的 joint-discovery 默认权重有非零项；Dogs runner 原先未显式覆盖，现将所有 `alpha_joint_*` 明确置零，并把此要求写入 recipe、runner 与组员任务单。这是对照纯度的真实修复。没有加载真实 Dogs 图片、写 checkpoint 或运行 epoch 训练。
 
-冻结命令脚本编译通过，Dogs + freeze 聚焦测试 **62 passed**；freeze CLI help 可运行。审批现绑定具体 draft manifest SHA、audit SHA 与数据指纹，避免同一数据源下未经批准地换 split/role。`.gitignore` 加入 Dogs 原图目录和 manifest 目录，降低日后误上传风险。尚不能替负责人确认 Stanford/ImageNet 数据再使用许可，也不能声称学校已批准；approval JSON 模板保持空/false，所以不会产出 frozen manifest。未推送。
+冻结命令脚本编译通过，Dogs + freeze 聚焦测试 **62 passed**；freeze CLI help 可运行。审批现绑定具体 draft manifest SHA、audit SHA 与数据指纹，避免同一数据源下未经批准地换 split/role。`.gitignore` 加入 Dogs 原图目录和 manifest 目录，降低日后误上传风险。尚不能替负责人确认 Stanford/ImageNet 数据再使用许可，也不能声称学校已批准；approval JSON 模板保持空/false，所以不会产出 frozen manifest。可分享代码与任务单已用仓库配置的用户身份提交并推送到 `codex/wxy-3407-audit`，commit `192ccf2`；图片和逐图 manifest 未上传。
 
 ## 2026-12-12：Dogs 训练 runner 门槛一致性与失败路径测试
 
