@@ -11052,4 +11052,8 @@ teacher runner 已按 accuracy-best checkpoint 恢复权重后执行三折 poole
 
 执行人现在可从 GitHub checkout 此 release SHA，按负责人私下发送的 encrypted manifest 包做独立数据 fingerprint/preflight；负责人另行通知后才运行正式 teacher。Teacher gate 未通过就停止，只有通过后才能跑四个 student arms。Final labels 仍保持 sealed。
 
-已另外生成 manifest-only WinZip AES-256 加密包，受限本地文件 `runs/dogs_pilot_c_design_v5_20261214/frozen_manifest_aes256.zip`，archive SHA-256 `3193876fd8dc2cdaa42211a9c6f8f6b0e3c8cb63314cd9e66778c2609e383fce`；解密后唯一成员 `frozen_manifest.json` 的 SHA 与 frozen manifest 一致，AES-256 加密往返验证通过。密码未放入文档或 Git，负责人需私下把压缩包和另一路口令交执行人。未创建学生/教师训练 checkpoint，未启动正式训练。
+已另外生成 manifest-only WinZip AES-256 加密包，受限本地文件 `runs/dogs_pilot_c_design_v5_20261214/frozen_manifest_aes256.zip`，archive SHA-256 `3193876fd8dc2cdaa42211a9c6f8f6b0e3c8cb63314cd9e66778c2609e383fce`；解密后唯一成员 `frozen_manifest.json` 的 SHA 与 frozen manifest 一致，AES-256 加密往返验证通过。密码未放入文档或 Git，负责人需私下把压缩包和另一路口令交执行人。写这条打包记录时尚未开始训练；后续训练状态见下文。
+
+### 2026-12-15：Pilot-C student 训练中途暂停
+
+负责人要求暂停至次日。停止前，CE 与 standard-KD 已各完成 20 epoch，checkpoint/record 已写入；standard-KD checkpoint 的 manifest SHA、teacher SHA、protocol、arm 与 `T_cal=3.185532294547345` 绑定核对一致。head uncertainty-KD 正在训练时被中断，完成 3/20 epoch：最新 selection accuracy 0.1361、NLL 3.5279，当前 best 为 epoch 3。`best_partial.pt` 与三轮 `epoch_history.jsonl` 保留；因未完成 20 epoch，没有 `student.pt` / `student_record.json`，该 arm 不是完整实验结果，不得纳入比较或 sealed final。进程已停止。明日需为 head uncertainty-KD 使用新的未占用输出目录，从头按相同 seed/recipe 重跑完整 20 epoch（不得将中断 partial 当作续训）；完成后再运行 MC epistemic-KD，最终四臂齐全并冻结前保持 final labels sealed。此次停止事实待补入提交。
