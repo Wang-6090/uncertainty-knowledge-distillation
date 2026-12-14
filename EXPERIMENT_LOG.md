@@ -10976,3 +10976,71 @@ Pilot-B teacher gate 失败后，下一步不启动 student，也不回改 12/30
 当前环境尚未收到组员的 Pilot-B `runs`/checkpoint 产物，不能虚构数值或补训。因此先新增 `scripts/audit_teacher_epoch_history.py`，支持 JSON、JSONL 及常见 `validation`/`selection` 嵌套记录；只整理 known-only 每 epoch 的 accuracy、NLL、ECE、Brier、类别覆盖，标出均匀基线、各指标最优 epoch，并允许在审计前显式传入 accuracy 容差来报告约束下的 NLL 最优 epoch。工具不会读取或接受 novel/final 标签，不会拟合温度、改 checkpoint、选择阈值或启动 student。
 
 定向测试 `tests/test_teacher_epoch_audit.py`：**3 passed**；脚本编译和 `git diff --check` 通过。拿到组员完整 `epoch_history` 后，可直接运行该工具生成审计报告；若只有汇总表，则只做可得字段审计，不补训。
+
+### 2026-12-13：吸收 lky 的 Stanford Dogs Pilot-B 结果与评估工具
+
+负责人澄清 `lky` 是本次组员提交分支。刷新后确认远端最新提交 `25b6146056a9d14cd3fbf2794f3dd95a6b8529dd` 已包含 Pilot-B 的完整逐 epoch history、teacher record、known-only diagnostics、GPU smoke 记录、执行报告及评估代码。注意：teacher record 显示实际运行使用 dirty 工作区 revision `47be84fc7e07a2dff1c0302d4f92aa24989951d9`；checkpoint 未入 Git，因此本地吸收的是代码和记录，不是可复现权重。
+
+用当前审计工具重算：accuracy 最优仍为 epoch 28（0.2778），其 NLL/ECE 为 4.5585/0.3873，未过 `log(72)=4.2767` gate；NLL 最优 epoch 14（NLL 3.2783，accuracy 0.2042）。不得因有中间 epoch 同时低于均匀 NLL 而改选 checkpoint。结果及协议边界见 [`stanford_dogs_pilot_b_lky_absorption_audit_20261213.md`](docs/team_a_representation/stanford_dogs_pilot_b_lky_absorption_audit_20261213.md)。
+
+选择性移植 sealed evaluator、teacher 诊断、GPU smoke、final freeze/release CLI、四臂顺序 runner、合成测试和 Pilot-B 执行/汇报文档。移植时修复空候选池 undefined metrics 检查；修复 final evaluator CLI 引用了未定义 `args.teacher_epochs` 的缺参问题并将默认预算对齐 Pilot-B 30 epoch；移除四臂 runner 中特定机器的数据盘和虚拟环境路径，改为显式传入依赖路径。逐图 data audit 与完整旧分支历史未复制。
+
+Dogs sealed evaluator + runner + epoch audit 定向测试 **40 passed**；三个移植脚本 `--help` 可用；`git diff --check` 通过。没有运行训练、GPU 数据 smoke 或 final evaluation；不推送、不提交。此前日志所称“尚未收到 Pilot-B history”是当时分支缓存状态，本条记录更新为刷新后确认已收到。
+
+### 2026-12-13：Stanford Dogs Pilot-B teacher 本机独立复现
+
+因组员无法提供原始 teacher checkpoint 与 dirty 源码快照，按同一冻结 manifest/seed/30 epoch Pilot-B recipe，在本机做 teacher-only 独立复现。先重新运行全数据 integrity audit（20,580 images）并确认数据指纹与 frozen manifest 完全一致；角色数为 teacher_fit 5,732、selection/calibration 各 720、student_labeled 2,858、hidden 7,633；本机 RTX 4060 Laptop GPU real-data smoke 通过，训练前登记 manifest/audit hash、recipe、Git revision、dirty 状态、源码 hash 和环境。训练完成 30 epoch，按 accuracy 选出的 epoch 27：accuracy 0.2597、NLL 4.6415、ECE 0.4185，未通过 `log(72)=4.2767` NLL gate；NLL 最优 epoch 13 为 3.4393（accuracy 0.1819、ECE 0.1818，仅作描述），不得用其事后替换注册 checkpoint。报告对照显示组员原 Pilot-B 也 gate fail（原结果 accuracy 0.2778、NLL 4.5585、ECE 0.3873），独立复现方向一致，数值因代码快照不可得及硬件/软件环境不同而不完全一致。
+
+保存失败 checkpoint、best_partial、30 epoch history、teacher record、known-only diagnostics、GPU smoke、源码快照 ZIP、pip freeze 和完整哈希；执行交接单已新增必交 checkpoint、源码差异/dirty patch、日志和哈希清单要求。teacher gate 失败，student 与 final evaluation 未运行。复现报告：[`replication_report.md`](runs/dogs_pilot_b_replication_20261213/replication_report.md)；完整 JSON：[`replication_summary.json`](runs/dogs_pilot_b_replication_20261213/replication_summary.json)。
+
+### 2026-12-13：Pilot-B 复现后的独立 calibration 温度诊断
+
+对 accuracy-best teacher checkpoint 固定不变，仅用 frozen manifest 的 720-row calibration known role 拟合单一温度 `T=3.0735`（bounded scalar NLL optimization，范围 0.05–20）。calibration NLL 4.6784→2.9149；在 selection role 应用后 NLL 4.6416→2.8766、ECE-15 0.4182→0.0517，accuracy 保持 0.2597。该脚本不构造 hidden pool、不访问 final、不写 checkpoint；4 个合成单测通过。完整结果见 `runs/dogs_pilot_b_replication_20261213/teacher_b/temperature_scaling_diagnostic.json`。
+
+限制：selection 用于 checkpoint accuracy 选点，所以校准后的 selection 指标不能当作无偏泛化估计；温度拟合本身只使用与 teacher-fit/selection 隔离的 calibration role。原始 accuracy-selected checkpoint 的 Pilot-B gate 仍失败，不得据此追溯改判或启动 student。若要将校准用于后续 teacher/KD 正式对照，须新建 protocol id，并预先冻结 calibration、评估及蒸馏使用规则。
+
+### 2026-12-13：calibration role 内三折温度校准稳定性
+
+为避免只报告同一 calibration 样本上的拟合效果，对 720 条 calibration known logits 做三折分层交叉验证：每折 480 行拟合温度、240 行留出评估，不跨越该折边界；三个 T 均值 3.074、标准差 0.105。held-out fold NLL 均值 4.678→2.918，ECE-15 均值 0.395→0.078；accuracy 不受温度缩放影响。脚本/测试源码快照为 `runs/dogs_pilot_b_replication_20261213/temperature_diagnostic_source.zip`，定向测试 **6 passed**。
+
+这说明 scalar temperature 对本 teacher 的 known calibration 概率改善稳定，值得作为新 protocol 候选；但没有新的独立 checkpoint-selection/校准后 gate role，不能据此重判 Pilot-B，也不能立即把结果当成 uncertainty-KD 增益。正式推进应先设计并预注册新的 known-only 校准规则及四臂对照，所有 arms 固定相同校准 teacher logits，再检验 uncertainty weighting 的边际贡献；teacher gate 失败期间仍不启动原四臂 student。
+
+### 2026-12-13：Pilot-C 校准 teacher / uncertainty-KD 方案草案
+
+根据 Pilot-B 复跑及 calibration 温度诊断，新增根目录 [`STANFORD_DOGS_PILOT_C_CALIBRATED_KD_DRAFT.md`](STANFORD_DOGS_PILOT_C_CALIBRATED_KD_DRAFT.md) 和 [`STANFORD_DOGS_PILOT_C_CONFIG_DRAFT.json`](STANFORD_DOGS_PILOT_C_CONFIG_DRAFT.json)。方案把标量温度校准设为三种 KD arm 的共同 teacher-logit 输入，以 standard-KD 对照分别隔离 head 与 MC uncertainty weighting 的增益；保留 CE arm，head ESS 近均匀时也不删对照。新 gate 草案为 best-accuracy selection checkpoint 的 calibration-role 三折 out-of-fold calibrated NLL `< log(72)`，同时 selection accuracy 高于均匀基线；温度不参与 checkpoint 选点。此为全新 protocol id，不追溯改写 Pilot-A/B。
+
+为降低结果反馈，基于同一 Dogs 数据只读生成 split seed `20261208` 的新候选 draft：类别 partition digest `781E0742…D228D8`，与旧 split known 重叠 41/72、novel 重叠 17/48。复审发现初版方案让 teacher 温度拟合和 student conformal 阈值复用同一个 calibration role，已作废初版 manifest `7b220fb5…6ceccc75`。修订版从 teacher-fit 每类固定留出 10 张（720）作为 `teacher_temperature_fit`，原 720-row calibration 专供 student 最终 conformal 阈值；teacher-fit 剩 4,985、selection 720、温度拟合 720、student calibration 720、student-labeled 2,483、hidden 7,288、final 8,523。角色扩展审计全通过，read-only preflight 确认 hidden view 无 labels/targets、training 未开始。修订 draft SHA-256 `6f55910a5ffe97dec3aa8f567132f5ece9e3f90866adccc4fa212da35e23ce18`，仅在 `runs/dogs_pilot_c_design_v2_20261214/`，仍未冻结。
+
+进一步明确温度只作用于 teacher KD soft targets，不缩放 student 推理分数；student checkpoint 仍按 selection accuracy 选取。Pilot-C 方案设计审查通过，但角色生成器、fail-closed manifest schema、OOF gate/recipe 接口与 tests 尚待实现，因此还不能冻结或训练。此轮未训练 teacher/student、未访问 final。
+
+2026-12-14 再审查补充：四臂中没有未校准 teacher KD 对照，所以 Pilot-C 只能估计共享 calibrated-teacher 条件下 uncertainty weighting 的臂间差异，不能估计温度校准本身的因果收益，也不能与 Pilot-B 直接作性能差值比较。该解释限制已加入方案与 JSON purpose。再次检查 temp-fit、student calibration、teacher-fit、selection、student labeled/hidden 与 final 的集合交集/覆盖，candidate digest、fingerprint 和只读 preflight 一致；相关四组测试 **46 passed**。设计通过仍不等于实现完成或训练开始。
+
+### 2026-12-14：Pilot-C 温度拟合角色合同与 OOF teacher gate 实现
+
+将 `teacher_temperature_fit` 做成显式 known-label role：要求 label 与 frozen known-class map 一致、每个 known 类均衡覆盖、路径唯一，并与 teacher-fit、selection、student conformal calibration、student labeled/hidden、final roles 隔离；Pilot-C preflight 可用 `--require-teacher-temperature-fit` fail closed。为该角色补充可选训练 view 和协议测试。
+
+新增 `novel_discovery.teacher_temperature` 纯函数模块，按预注册的分层三折 CV 拟合折内温度并汇总 pooled OOF NLL，另在完整温度拟合 role 上拟合最终固定 T；gate 同时检查 known selection accuracy 高于均匀基线、pooled OOF calibrated NLL 严格低于 `log(K)`、有限值和温度搜索未触边。精确均匀 logits 的数值误差曾使 `log(K)` 被误判为严格改善，现加入 `1e-12` 比较容差并有回归测试。
+
+本地真实 Dogs draft 的只读 preflight 确认 manifest SHA-256 仍为 `6f55910a…e23ce18`，known 72 类、teacher-fit 4,985、temperature-fit 720、selection/student calibration 各 720、student-labeled 2,483、hidden 7,288；hidden view 无 targets/labels，training 未开始。Pilot-C 定向测试 **62 passed**；全量测试 **722 passed**（2 个既有 warning），全量执行中暴露的 runner readiness schema 断言已随新增字段更新。当前仍未冻结 manifest、未启动训练、未推送；temperature gate 尚未接入 Dogs teacher/student runner，KD target temperature 接口与可复现 manifest augmentation 仍待完成。
+
+### 2026-12-14：Pilot-C 可复现角色生成与 teacher/student 温度接口
+
+从原始 `dogs_pilot_c_design_20261213/draft_manifest.json` 新增确定性 Pilot-C role augmentation：每类固定 seed-offset 随机预留 10 张 known 训练图作 `teacher_temperature_fit`；余下 fit rows 再以另一固定 offset 派生 student labeled 与 known-hidden；novel hidden、selection、student calibration、class split 和 final safe-test 沿用源审计结果。freeze 工具现从 source audit 重新推导这些角色并核对生成器脚本 SHA、source digest、类别 partition、teacher-fit、temperature-fit、student labeled/hidden、selection/calibration/final 内容，避免把“role counts 正确”误当作逐图内容正确。
+
+候选历经实现验证迭代至 `runs/dogs_pilot_c_design_v5_20261214/draft_manifest.json`，当前 manifest SHA-256 `3671bff32bdd2dcf3440527619f00eed37ac13ecc6366e68d906078d81d62cdf`；role 计数为 teacher-fit 4,985、temperature-fit 720、selection/calibration 各 720、student-labeled 2,483、hidden 7,288（novel hidden 4,786）。只读 preflight 逐项核对成功，hidden view 无 labels/targets，training_started=false。此 draft 仍未冻结。
+
+teacher runner 已按 accuracy-best checkpoint 恢复权重后执行三折 pooled OOF temperature gate；仅 gate 通过后才拟合最终全 role 温度；student recipe 和训练调用已有 `teacher_target_temperature` 字段。Pipeline 在 KD teacher logits 上应用校准温度，再由原 KD temperature=2 进入 loss；uncertainty 值、student 推理 logits 与 conformal student calibration 未缩放。Pilot-B 等非 Pilot-C 协议保持默认 target temperature=1。temperature optimizer/gate 异常会写入失败记录，未通过 gate 的 teacher 无法进入 student。
+
+审查发现旧 sealed-evaluation freeze record 会用 `T=1` 重建 recipe，已修复为读取 Pilot-C gate-passed teacher checkpoint 的固定温度并把 teacher checkpoint SHA、protocol id 与 temperature 纳入 freeze/release 验证；旧 Pilot-B version-2 freeze record 仍兼容。GPU smoke 增加 `--teacher-target-temperature`，未来可覆盖温度路径。真实 source audit 对 v5 draft 的逐图重建绑定通过，preflight 计数相符且 hidden view 无 labels/targets。全量测试 **730 passed**（2 个既有 warning）；后续小改动定向回归 **49 passed**，脚本编译、相关 CLI `--help`、JSON 检查通过。训练、冻结和 final evaluation 未开始，也未推送。
+
+当前剩余执行前置是负责人批准精确 manifest SHA `3671bff32bdd2dcf3440527619f00eed37ac13ecc6366e68d906078d81d62cdf` 与 OOF gate 规则，完成冻结审批；随后代码进入双方约定的干净 release SHA，再执行真实数据 GPU smoke。此前 Pilot-C 已核对通过是方案/实现准备结论，不等于训练授权。
+
+### 2026-12-14：批准冻结后的本地真实数据 GPU smoke
+
+使用已冻结 manifest、本机数据和 source audit，在 RTX 4060 Laptop GPU 执行 `smoke_stanford_dogs_gpu.py` 的两批真实数据 teacher/student plumbing smoke。检查到官方数据 fingerprint 匹配、输入 `[32,3,224,224]`、teacher/student loss 全 finite、hidden view 无 labels/targets、无 checkpoint 保存且 `training_started=false`。第二次 smoke 设置 dummy `teacher_target_temperature=3.0`，确保 KD teacher-logit scaling 分支确实被触发；该温度只用于 smoke，不是训练得到的 `T_cal`。完整报告位于本地受限 runs 路径 `runs/dogs_pilot_c_design_v5_20261214/gpu_smoke_temperature_interface.json`，不放入 Git。工作区版本 smoke 通过；待干净 release SHA 出炉后执行人仍须在 release checkout 复跑，并记录源码 commit/环境。
+
+另新增根目录 Pilot-C 执行交接单 [`STANFORD_DOGS_PILOT_C_HANDOFF.md`](STANFORD_DOGS_PILOT_C_HANDOFF.md)，按跨机器执行写明负责人冻结前准备、代码与数据获取、加密 manifest 交付、audit/preflight/GPU smoke 命令、teacher gate 停止条件、四臂命令、一次性 final freeze/release 边界及必须回收的 checkpoint/history/hash。交接单明确当前 manifest 为 draft、当前工作区无可发布 SHA，不能据此开跑。
+
+负责人要求再次审查，无误后批准。对 v5 的逐图 role 重建、原始 audit source hashes/class partition、数据 fingerprint `E070…DBE1DB4C1`、训练角色不交叠/覆盖、known 标签映射、hidden label isolation、final safe-test 角色、温度 gate 阈值、accuracy-only checkpoint 选择、teacher target temperature 作用域、四臂配方和 sealed freeze/release 绑定重新核查。freeze/release 复核中发现并修复 Pilot-C 每个 student checkpoint 需额外绑定同一 teacher SHA、manifest SHA、T_cal、protocol 与 arm identity；并补回 Pilot-B version-2 recipe digest 兼容测试。全量测试 **731 passed**（2 个既有 warning），专项 freeze/role/gate 回归 **58 passed**；真实源 audit 逐图重建与只读 preflight 均通过。
+
+按负责人“无误就批准”的明确指示，依据 2026-12-12 已记录的数据使用确认，生成绑定确切 draft SHA 和 source audit/data fingerprint 的 Pilot-C approval record：[`approval_record.json`](runs/dogs_pilot_c_design_v5_20261214/approval_record.json)，并通过正式 freeze 工具生成 [`frozen_manifest.json`](runs/dogs_pilot_c_design_v5_20261214/frozen_manifest.json)。Draft SHA `3671BFF3…D62CDF`；Frozen manifest SHA `233B97A9…00D809`。冻结后只读 preflight 再次通过：72 known classes、teacher-fit 4,985、temperature-fit 720、selection/calibration 各 720、student-labeled 2,483、hidden 7,288，hidden 无 labels/targets，未训练、未访问 final。审批和逐图 manifest 留在本地受限 runs 目录，未提交或上传。正式训练仍待干净 release commit SHA 及负责人开始通知；批准冻结不等于授权启动 teacher/GPU smoke/student。

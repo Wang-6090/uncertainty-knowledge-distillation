@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 
 from .stanford_dogs import STANFORD_DOGS_INPUT_PROTOCOL
+from .stanford_dogs_protocol import validate_training_manifest
 
 
 def write_result_ledger(path: str | Path, record: dict[str, Any]) -> None:
@@ -65,6 +66,7 @@ SHARED_KEYS = {
     "batch_size", "student_init_seed", "teacher_checkpoint",
     "checkpoint_selection", "pretrained", "cluster_k", "evaluation_access",
     "input_protocol", "temperature", "uncertainty_weight_mode",
+    "teacher_target_temperature",
     "kd_logits_source", "kd_mc_samples", "optimizer", "learning_rate",
     "weight_decay", "encoder_lr_scale", "freeze_bn_stats",
     "student_objective", "teacher_recipe", "dropout", "proj_dim",
@@ -144,6 +146,9 @@ def validate_paired_recipe(arms: dict[str, dict[str, Any]], *, expected_teacher_
         raise ValueError("all arms must use mean-normalized uncertainty weights")
     if any(float(recipe.get("temperature", 0.0)) != 2.0 for recipe in arms.values()):
         raise ValueError("all arms must use KD temperature 2.0")
+    teacher_temperatures = [float(recipe.get("teacher_target_temperature", 0.0)) for recipe in arms.values()]
+    if any(not (value > 0.0 and value < float("inf")) for value in teacher_temperatures):
+        raise ValueError("all arms must use a finite positive teacher target temperature")
     if any(int(recipe.get("kd_mc_samples", 0)) != 4 for recipe in arms.values()):
         raise ValueError("all arms must freeze the MC pass budget at 4")
     teacher_recipe = reference["teacher_recipe"]
@@ -219,12 +224,22 @@ def validate_paired_recipe(arms: dict[str, dict[str, Any]], *, expected_teacher_
         raise ValueError("student recipe differs from the pre-registered known-only recipe")
 
 
-def build_paired_recipe_template(manifest_path: str | Path, *, seed: int, teacher_checkpoint: str, teacher_epochs: int = 12) -> dict[str, dict[str, Any]]:
+def build_paired_recipe_template(
+    manifest_path: str | Path,
+    *,
+    seed: int,
+    teacher_checkpoint: str,
+    teacher_epochs: int = 12,
+    teacher_target_temperature: float = 1.0,
+) -> dict[str, dict[str, Any]]:
     """Create a matched candidate recipe from a frozen manifest; never trains."""
     manifest_path = Path(manifest_path)
     payload = json.loads(manifest_path.read_text(encoding="utf-8"))
     if not str(payload.get("status", "")).lower().startswith("frozen"):
         raise ValueError("cannot create a runnable recipe from a non-frozen manifest")
+    pilot_c = payload.get("protocol_id") == "dogs-four-arm-v1-pilot-c-tempcal"
+    if pilot_c:
+        validate_training_manifest(payload, require_teacher_temperature_fit=True)
     shared = {
         "manifest_sha256": hashlib.sha256(manifest_path.read_bytes()).hexdigest(),
         "seed": int(seed), "backbone": "resnet18", "image_size": 224,
@@ -233,6 +248,7 @@ def build_paired_recipe_template(manifest_path: str | Path, *, seed: int, teache
         "pretrained": False, "cluster_k": "auto", "evaluation_access": "sealed",
         "input_protocol": dict(STANFORD_DOGS_INPUT_PROTOCOL),
         "temperature": 2.0,
+        "teacher_target_temperature": float(teacher_target_temperature),
         "uncertainty_weight_mode": "mean_normalized",
         "kd_logits_source": "deterministic",
         "kd_mc_samples": 4,

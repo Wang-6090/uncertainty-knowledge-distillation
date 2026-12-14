@@ -1,0 +1,158 @@
+{
+  "protocol_id": "dogs-four-arm-v1-pilot-c-tempcal",
+  "status": "protocol_approved; manifest_frozen; no_training_started",
+  "local_gpu_smoke": {
+    "status": "passed_on_pre_release_worktree; must_repeat_on_clean_release_sha",
+    "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "real_data_fingerprint_match": true,
+    "teacher_student_losses_finite": true,
+    "teacher_target_temperature_interface_tested": 3.0,
+    "checkpoint_saved": false,
+    "training_started": false,
+    "report_path": "runs/dogs_pilot_c_design_v5_20261214/gpu_smoke_temperature_interface.json"
+  },
+  "purpose": "Compare uncertainty-weighted KD arms under a shared known-only calibrated-teacher regime. This protocol does not estimate the causal benefit of calibration itself and must not be compared directly with Pilot-B performance.",
+  "prior_evidence": {
+    "pilot_b_registered_gate": "failed; do not retroactively change",
+    "pilot_b_local_replication": {
+      "best_accuracy": 0.25972222222222224,
+      "raw_nll": 4.641543822818332,
+      "raw_ece_15": 0.4184752426627609,
+      "gate_passed": false
+    },
+    "calibration_three_fold_cv": {
+      "temperature_mean": 3.0743503885060623,
+      "temperature_std": 0.10496276131794358,
+      "heldout_nll_raw_mean": 4.678424032960922,
+      "heldout_nll_scaled_mean": 2.9184134159313397,
+      "heldout_ece_raw_mean": 0.39545267560737196,
+      "heldout_ece_scaled_mean": 0.07807896187075325,
+      "interpretation": "promising diagnostic only; no retrospective gate rescue"
+    },
+    "head_weight_ess_fraction": 0.9958283043856421
+  },
+  "candidate_split": {
+    "seed": 20261208,
+    "manifest_status": "frozen; approved protocol split",
+    "draft_manifest_path": "runs/dogs_pilot_c_design_v5_20261214/draft_manifest.json",
+    "draft_manifest_sha256": "3671bff32bdd2dcf3440527619f00eed37ac13ecc6366e68d906078d81d62cdf",
+    "frozen_manifest_path": "runs/dogs_pilot_c_design_v5_20261214/frozen_manifest.json",
+    "frozen_manifest_sha256": "233b97a9a7a755fe5c129b0d059269e29f17eda5563a7d58b7452d53ef00d809",
+    "approval_record_path": "runs/dogs_pilot_c_design_v5_20261214/approval_record.json",
+    "approval_record_sha256": "7CEFB483B64377EACCCCA3DB2898FC7CB4A9D0110D48304A04161F5E7D9C082B",
+    "dataset_fingerprint": "E0703082805AE88F8064F013832BB41B058B1E724B3A4BAD8DCA78FDBE1DB4C1",
+    "class_partition_sha256": "781E074255A0090D3597380E5E7F5F32698DFA21DA6CB58560DB957188D228D8",
+    "known_classes": 72,
+    "novel_classes": 48,
+    "known_overlap_with_pilot_b": 41,
+    "novel_overlap_with_pilot_b": 17,
+    "role_rows": {
+      "teacher_fit": 4985,
+      "selection": 720,
+      "teacher_temperature_fit": 720,
+      "student_conformal_calibration": 720,
+      "student_labeled": 2483,
+      "hidden": 7288,
+      "final": 8523
+    },
+    "temperature_fit_role": "teacher_temperature_fit",
+    "student_conformal_calibration_role": "calibration",
+    "roles_separated": true,
+    "student_calibration_reserved_for_student_final_threshold_only": true,
+    "all_role_validation_checks_passed": true,
+    "hidden_view_has_labels": false,
+    "hidden_view_has_targets": false
+  },
+  "teacher": {
+    "backbone": "resnet34",
+    "pretrained": false,
+    "epochs": 30,
+    "batch_size": 32,
+    "optimizer": "AdamW",
+    "learning_rate": 0.001,
+    "weight_decay": 0.0001,
+    "dropout": 0.2,
+    "objective": "known_ce_plus_confidence_uncertainty",
+    "alpha_unc": 0.1,
+    "uncertainty_target_mode": "confidence",
+    "checkpoint_selection": "highest_known_selection_accuracy_only",
+    "input": "full_frame_aspect_preserving_resize_center_pad_224",
+    "augmentation": ["random_horizontal_flip"]
+  },
+  "temperature_calibration": {
+    "fit_role": "teacher_temperature_fit_only",
+    "objective": "multiclass_nll",
+    "bounds": [0.05, 20.0],
+    "optimization_space": "log_temperature",
+    "optimizer": "bounded_scalar_minimization",
+    "teacher_gate_estimator": {
+      "role": "teacher_temperature_fit",
+      "method": "stratified_out_of_fold",
+      "n_splits": 3,
+      "shuffle": true,
+      "random_state": 42,
+      "metric": "pooled_oof_temperature_scaled_nll"
+    },
+    "student_target_temperature": "fit_once_on_full_teacher_temperature_fit_role_after_teacher_gate_passes_then_freeze",
+    "student_conformal_calibration_role": "calibration; untouched by temperature fitting and teacher/student training",
+    "registered_teacher_gate": {
+      "selection_accuracy": "> 1 / 72",
+      "calibration_oof_temperature_scaled_nll": "< log(72)",
+      "finite_values_and_recipe_manifest_match": true
+    },
+    "raw_selection_nll": "report_only_not_gate",
+    "temperature_must_not_select_checkpoint": true
+  },
+  "students": {
+    "backbone": "resnet18",
+    "pretrained": false,
+    "epochs": 20,
+    "batch_size": 32,
+    "optimizer": "AdamW",
+    "learning_rate": 0.001,
+    "weight_decay": 0.0001,
+    "checkpoint_selection": "highest_known_selection_accuracy_only_for_each_arm",
+    "arms": ["ce", "standard_kd", "head_uncertainty_kd", "mc_epistemic_kd"],
+    "kd_arms_shared_teacher_checkpoint": true,
+    "kd_arms_shared_temperature_scaled_logits": true,
+    "teacher_target": "softmax(logits / T_cal / 2.0)",
+    "temperature_scope": "teacher_KD_targets_only; do_not_scale_student_inference_logits",
+    "kd_temperature": 2.0,
+    "uncertainty_weights": {
+      "standard_kd": "uniform",
+      "head_uncertainty_kd": "teacher_learned_head",
+      "mc_epistemic_kd": "mc_epistemic",
+      "normalization": "mean_normalized",
+      "mc_samples": 4
+    },
+    "discovery_loss": "NT-Xent",
+    "discovery_temperature": 0.2,
+    "alpha_discovery": 0.1,
+    "other_auxiliaries": "disabled"
+  },
+  "evaluation": {
+    "known_only_max_softmax": true,
+    "student_detection_score": "1-max_softmax_from_unscaled_student_logits",
+    "student_conformal_calibration_role": "calibration; not used for teacher temperature fitting or training",
+    "pooled_split_conformal_coverage": 0.95,
+    "cluster_feature": "projection_pca",
+    "pca_dim": 32,
+    "cluster": "KMeans_n_init_10_random_state_42",
+    "auto_k": "silhouette_K_2_to_50_no_true_K_input",
+    "final_evaluation": "one_shot_only_after_all_checkpoints_recipe_evaluator_outputs_frozen"
+  },
+  "stop_conditions": [
+    "candidate manifest not approved and frozen",
+    "dataset fingerprint or role audit mismatch",
+    "temperature optimization fails, is non-finite, or hits bounds",
+    "selection accuracy or calibration OOF NLL gate fails",
+    "GPU smoke, recipe, evaluator, or label-isolation tests fail"
+  ],
+  "required_before_execution": [
+    "release commit containing the approved protocol and exact frozen manifest digest, with clean execution state recorded",
+    "Pilot-C frozen-manifest preflight and local data fingerprint check pass in the execution environment",
+    "code committed to an agreed release SHA and clean execution state recorded",
+    "GPU smoke, teacher recipe and four-arm paired recipe integration tests pass",
+    "handoff updated with checkpoint, source patch, logs, hashes, and persistent artifact retention requirements"
+  ]
+}

@@ -37,6 +37,7 @@ from novel_discovery.stanford_dogs_recipe import (
 )
 from novel_discovery.stanford_dogs_fingerprint import verify_dataset_fingerprint
 from novel_discovery.pipeline import train_one_epoch_student, train_one_epoch_teacher
+from novel_discovery.teacher_temperature import evaluate_teacher_gate
 
 
 def teacher_quality_gate(metrics: dict, num_classes: int) -> dict:
@@ -69,7 +70,8 @@ def _require_finite_scalars(name: str, values: dict) -> None:
 
 
 def validate_teacher_checkpoint(teacher_blob: dict, *, manifest_sha256: str,
-                                seed: int, known_classes: list[str]) -> None:
+                                seed: int, known_classes: list[str],
+                                protocol_id: str | None = None) -> None:
     """Reject a teacher that cannot be paired with this exact frozen run."""
     if teacher_blob.get("manifest_sha256") != manifest_sha256:
         raise ValueError("teacher checkpoint manifest digest does not match student recipe")
@@ -79,6 +81,18 @@ def validate_teacher_checkpoint(teacher_blob: dict, *, manifest_sha256: str,
         raise ValueError("teacher checkpoint did not pass the known-only quality gate")
     if teacher_blob.get("known_classes") != list(known_classes):
         raise ValueError("teacher checkpoint known classes do not match the frozen manifest")
+    if protocol_id is not None and teacher_blob.get("protocol_id") != protocol_id:
+        raise ValueError("teacher checkpoint protocol does not match the frozen manifest")
+    temperature = float(teacher_blob.get("teacher_target_temperature", 1.0))
+    if not math.isfinite(temperature) or temperature <= 0:
+        raise ValueError("teacher checkpoint target temperature must be finite and positive")
+    if protocol_id == "dogs-four-arm-v1-pilot-c-tempcal":
+        gate = teacher_blob.get("temperature_gate")
+        if not isinstance(gate, dict) or gate.get("gate_passed") is not True:
+            raise ValueError("Pilot-C teacher checkpoint is missing a passed OOF temperature gate")
+        final_fit = gate.get("final_temperature_fit")
+        if not isinstance(final_fit, dict) or float(final_fit.get("temperature", 0.0)) != temperature:
+            raise ValueError("Pilot-C checkpoint target temperature differs from its OOF gate record")
 
 
 class RepeatToLength(Dataset):
@@ -118,13 +132,14 @@ def _append_jsonl(path: Path, value: dict) -> None:
         stream.flush()
 
 
-def _load_views(args):
+def _load_views(args, *, require_teacher_temperature_fit: bool = False):
     train_transform, eval_transform = build_stanford_dogs_transforms(224)
     return load_stanford_dogs_training_views(
         args.data_root,
         args.manifest,
         train_transform=train_transform,
         evaluation_transform=eval_transform,
+        require_teacher_temperature_fit=require_teacher_temperature_fit,
     )
 
 
@@ -228,6 +243,22 @@ def _known_metrics(model, loader, device, num_classes: int) -> dict:
     }
 
 
+def _known_logits(model, dataset, device, batch_size: int) -> tuple[torch.Tensor, torch.Tensor]:
+    loader = _common_loader(dataset, batch_size=batch_size, shuffle=False, workers=0)
+    logits, labels = [], []
+    model.eval()
+    with torch.no_grad():
+        for images, targets, _raw, _known, _index in loader:
+            output = model(images.to(device))["logits"].detach().to(dtype=torch.float64, device="cpu")
+            if not torch.isfinite(output).all():
+                raise FloatingPointError("known-role logits contain NaN or Inf")
+            logits.append(output)
+            labels.append(targets.to(dtype=torch.long, device="cpu"))
+    if not logits:
+        raise ValueError("known role is empty")
+    return torch.cat(logits), torch.cat(labels)
+
+
 def _common_loader(dataset, *, batch_size: int, shuffle: bool, workers: int):
     return DataLoader(
         dataset,
@@ -250,7 +281,9 @@ def train_teacher(args) -> Path:
     _validate_worker_count(args.num_workers, arms["ce"])
     dataset_binding = _verify_audit_binding(args.manifest, args.audit_report)
     _seed_everything(args.seed)
-    views = _load_views(args)
+    manifest_payload = json.loads(args.manifest.read_text(encoding="utf-8"))
+    pilot_c = manifest_payload.get("protocol_id") == "dogs-four-arm-v1-pilot-c-tempcal"
+    views = _load_views(args, require_teacher_temperature_fit=pilot_c)
     train_data = StanfordDogsKnownRoleDataset(views.teacher_fit)
     selection_data = StanfordDogsKnownRoleDataset(views.selection)
     train_loader = _common_loader(
@@ -293,7 +326,63 @@ def train_teacher(args) -> Path:
         print(json.dumps(history[-1], sort_keys=True), flush=True)
     if best_state is None or best_metrics is None:
         raise RuntimeError("teacher training produced no checkpoint candidate")
-    teacher_gate = teacher_quality_gate(best_metrics, len(views.known_classes))
+    model.load_state_dict(best_state)
+    protocol_id = manifest_payload.get("protocol_id")
+    temperature_gate = None
+    if pilot_c:
+        if views.teacher_temperature_fit is None:
+            raise RuntimeError("Pilot-C requires a validated teacher_temperature_fit role")
+        try:
+            selection_logits, selection_labels = _known_logits(
+                model, selection_data, device, batch_size=32
+            )
+            temperature_logits, temperature_labels = _known_logits(
+                model, StanfordDogsKnownRoleDataset(views.teacher_temperature_fit),
+                device, batch_size=32,
+            )
+            temperature_gate = evaluate_teacher_gate(
+                selection_logits,
+                selection_labels,
+                temperature_logits,
+                temperature_labels,
+                expected_classes=len(views.known_classes),
+                n_splits=3,
+                random_state=42,
+                temperature_bounds=(0.05, 20.0),
+            )
+        except Exception as error:
+            _write_json_once(
+                args.output / "temperature_gate_failure.json",
+                {
+                    "phase": "pilot_c_teacher_temperature_gate",
+                    "protocol_id": protocol_id,
+                    "manifest_sha256": hashlib.sha256(args.manifest.read_bytes()).hexdigest(),
+                    "failure_type": type(error).__name__,
+                    "failure_message": str(error),
+                    "best_selection": best_metrics,
+                    "runtime": _runtime_metadata(device),
+                    "dataset_binding": dataset_binding,
+                    "history": history,
+                    "final_evaluation_accessed": False,
+                    "student_training_authorized": False,
+                },
+            )
+            raise RuntimeError("Pilot-C temperature gate failed; failure evidence was saved") from error
+        teacher_gate = {
+            "passed": temperature_gate["gate_passed"],
+            "selection_accuracy_above_uniform": temperature_gate["selection_accuracy_passed"],
+            "pooled_oof_temperature_scaled_nll_below_uniform": temperature_gate["oof_nll_passed"],
+            "all_values_finite": temperature_gate["all_values_finite"],
+            "all_temperature_fits_interior": temperature_gate["all_temperature_fits_interior"],
+            "protocol_id": "dogs-four-arm-v1-pilot-c-tempcal",
+        }
+        teacher_target_temperature = (
+            float(temperature_gate["final_temperature_fit"]["temperature"])
+            if temperature_gate["gate_passed"] else 1.0
+        )
+    else:
+        teacher_gate = teacher_quality_gate(best_metrics, len(views.known_classes))
+        teacher_target_temperature = 1.0
     run_record = {
         "phase": "teacher",
         "seed": args.seed,
@@ -303,6 +392,9 @@ def train_teacher(args) -> Path:
         "dataset_binding": dataset_binding,
         "best_selection": best_metrics,
         "teacher_gate": teacher_gate,
+        "temperature_gate": temperature_gate,
+        "teacher_target_temperature": teacher_target_temperature,
+        "protocol_id": protocol_id,
         "history": history,
         "final_evaluation_accessed": False,
     }
@@ -311,6 +403,9 @@ def train_teacher(args) -> Path:
             "state_dict": best_state,
             "known_classes": list(views.known_classes),
             "teacher_gate": teacher_gate,
+            "temperature_gate": temperature_gate,
+            "teacher_target_temperature": teacher_target_temperature,
+            "protocol_id": protocol_id,
             "seed": args.seed,
             "manifest_sha256": run_record["manifest_sha256"],
         },
@@ -328,22 +423,30 @@ def train_student_arm(args) -> Path:
     if args.output.exists():
         raise FileExistsError("student output already exists; use a new run directory")
     dataset_binding = _verify_audit_binding(args.manifest, args.audit_report)
+    teacher_blob = torch.load(args.teacher_checkpoint, map_location="cpu", weights_only=False)
+    teacher_target_temperature = float(teacher_blob.get("teacher_target_temperature", 1.0))
     arms = build_paired_recipe_template(
-        args.manifest, seed=args.seed, teacher_checkpoint=str(args.teacher_checkpoint),
+        args.manifest,
+        seed=args.seed,
+        teacher_checkpoint=str(args.teacher_checkpoint),
         teacher_epochs=args.teacher_epochs,
+        teacher_target_temperature=teacher_target_temperature,
     )
     validate_paired_recipe(arms, expected_teacher_epochs=args.teacher_epochs)
     recipe = arms[args.arm]
     _validate_worker_count(args.num_workers, recipe)
-    teacher_blob = torch.load(args.teacher_checkpoint, map_location="cpu", weights_only=False)
     expected_manifest = recipe["manifest_sha256"]
     _seed_everything(int(recipe["student_init_seed"]))
-    views = _load_views(args)
+    student_manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
+    protocol_id = student_manifest.get("protocol_id", "dogs-four-arm-v1-pilot-b")
+    pilot_c = protocol_id == "dogs-four-arm-v1-pilot-c-tempcal"
+    views = _load_views(args, require_teacher_temperature_fit=pilot_c)
     validate_teacher_checkpoint(
         teacher_blob,
         manifest_sha256=expected_manifest,
         seed=args.seed,
         known_classes=list(views.known_classes),
+        protocol_id=("dogs-four-arm-v1-pilot-c-tempcal" if pilot_c else None),
     )
     labeled_data = StanfordDogsKnownRoleDataset(views.student_labeled)
     selection_data = StanfordDogsKnownRoleDataset(views.selection)
@@ -393,6 +496,7 @@ def train_student_arm(args) -> Path:
             discovery_loss_mode="nt_xent",
             discovery_temperature=0.2,
             temperature=2.0,
+            teacher_target_temperature=float(recipe["teacher_target_temperature"]),
             kd_mode=recipe["kd_mode"],
             kd_uncertainty_source=recipe["kd_uncertainty_source"],
             kd_mc_samples=4,
@@ -442,6 +546,8 @@ def train_student_arm(args) -> Path:
             "known_classes": list(views.known_classes),
             "arm": args.arm,
             "teacher_checkpoint_sha256": hashlib.sha256(args.teacher_checkpoint.read_bytes()).hexdigest(),
+            "teacher_target_temperature": float(recipe["teacher_target_temperature"]),
+            "protocol_id": protocol_id,
             "manifest_sha256": expected_manifest,
         },
         args.output / "student.pt",

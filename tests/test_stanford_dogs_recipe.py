@@ -16,6 +16,7 @@ def _arms():
         "cluster_k": "auto", "evaluation_access": "sealed",
         "input_protocol": dict(STANFORD_DOGS_INPUT_PROTOCOL),
         "temperature": 2.0, "uncertainty_weight_mode": "mean_normalized",
+        "teacher_target_temperature": 1.0,
         "kd_logits_source": "deterministic", "kd_mc_samples": 4,
         "optimizer": "AdamW", "learning_rate": 1e-3, "weight_decay": 1e-4,
         "encoder_lr_scale": 1.0, "freeze_bn_stats": False,

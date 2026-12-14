@@ -130,6 +130,21 @@ python scripts/train_stanford_dogs.py teacher \
 
 **交付：**teacher epoch history、teacher record、gate 结果、选择 epoch、checkpoint、环境和失败记录。
 
+### 阶段 D 必须保全的可复现材料
+
+训练前建立 `<RUN_ROOT>/pre_registration.json`，记录完整命令、协议编号、seed、manifest SHA-256、audit SHA-256、解析后的 teacher recipe、开始时间、Git commit、工作区 dirty 状态，以及训练脚本和关键依赖源码文件 SHA-256。不要只写分支名或短 commit。
+
+训练结束或失败后，执行人必须把以下材料完整交给负责人：
+
+- `teacher.pt` 与 `best_partial.pt`（gate 失败时也保存，作为失败证据），并记录各自 SHA-256；
+- 完整 `epoch_history.jsonl`、`teacher_record.json`、known-only `diagnostics.json`；
+- 实际执行命令、标准输出/错误日志、结束状态与异常堆栈；
+- `pre_registration.json`、本机 `data_audit.json`、GPU smoke JSON；
+- Python/PyTorch/CUDA/cuDNN/GPU 信息和训练脚本、关键依赖源码文件的哈希；
+- 如果 Git 工作区 dirty，必须交付 `git diff --binary` 生成的 patch，并说明未跟踪且参与运行的源文件；仅提供 `git status` 截图或 commit hash 不足以还原运行代码。
+
+checkpoint 体积过大时，使用负责人指定的私下文件传输方式发送；不要把 checkpoint、逐图 manifest、逐样本预测或 final 标签推到公开 GitHub。负责人收到后应核对 checkpoint 哈希、manifest/audit 绑定和代码差异，再进行结果复核。执行人须在结束运行前确认上述文件已复制到持久存储位置，避免临时目录清理导致权重丢失。
+
 ### 阶段 E：Student 四臂
 
 Teacher 通过后，四个 arm 使用同一 teacher、同一 seed、同一 student 初始化、同一 frozen manifest 和同一 `--teacher-epochs 30`：

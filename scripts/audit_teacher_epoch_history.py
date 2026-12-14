@@ -67,9 +67,12 @@ def normalize_records(records: list[dict[str, Any]], known_classes: int = 72) ->
         if accuracy is None or not 0.0 <= accuracy <= 1.0:
             raise ValueError(f"epoch {epoch} has invalid known accuracy")
         nll = _metric(record, ("nll", "known_nll", "selection_nll"))
-        ece = _metric(record, ("ece", "known_ece", "selection_ece"))
+        ece = _metric(record, ("ece", "known_ece", "known_ece_15", "selection_ece", "selection_ece_15"))
         brier = _metric(record, ("brier", "known_brier", "selection_brier"))
-        coverage = _metric(record, ("class_coverage", "known_class_coverage", "selection_coverage"))
+        coverage = _metric(record, (
+            "class_coverage", "known_class_coverage", "known_classes_covered",
+            "selection_coverage", "selection_classes_covered",
+        ))
         normalized.append({
             "epoch": epoch,
             "known_acc": accuracy,
@@ -109,6 +112,14 @@ def summarize_records(
     for row in rows:
         row["above_uniform_accuracy"] = row["known_acc"] > uniform_acc
         row["below_uniform_nll"] = row["nll"] is not None and row["nll"] < uniform_nll
+        row["sanity_gate_pass"] = bool(
+            row["above_uniform_accuracy"]
+            and row["below_uniform_nll"]
+            and (
+                row["class_coverage"] is None
+                or row["class_coverage"] >= known_classes
+            )
+        )
 
     return {
         "known_classes": int(known_classes),
@@ -118,6 +129,7 @@ def summarize_records(
         "best_accuracy_epoch": best("known_acc", True),
         "best_nll_epoch": best("nll", False),
         "best_ece_epoch": best("ece", False),
+        "sanity_gate_pass_epochs": [row["epoch"] for row in rows if row["sanity_gate_pass"]],
         "accuracy_constrained_best_nll_epoch": constrained,
         "accuracy_tolerance": accuracy_tolerance,
         "interpretation": (

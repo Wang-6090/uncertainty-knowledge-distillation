@@ -15,10 +15,19 @@ if str(ROOT) not in sys.path:
 from novel_discovery.stanford_dogs_protocol import load_stanford_dogs_training_views
 
 
-def summarize_training_protocol(data_root: Path, manifest_path: Path, *, allow_draft_audit: bool = False) -> dict:
+def summarize_training_protocol(
+    data_root: Path,
+    manifest_path: Path,
+    *,
+    allow_draft_audit: bool = False,
+    require_teacher_temperature_fit: bool = False,
+) -> dict:
     """Construct training-side views and return non-label-bearing readiness facts."""
     views = load_stanford_dogs_training_views(
-        data_root, manifest_path, require_frozen=not allow_draft_audit
+        data_root,
+        manifest_path,
+        require_frozen=not allow_draft_audit,
+        require_teacher_temperature_fit=require_teacher_temperature_fit,
     )
     return {
         "manifest_sha256": hashlib.sha256(manifest_path.read_bytes()).hexdigest(),
@@ -26,6 +35,10 @@ def summarize_training_protocol(data_root: Path, manifest_path: Path, *, allow_d
         "teacher_fit_rows": len(views.teacher_fit),
         "selection_rows": len(views.selection),
         "calibration_rows": len(views.calibration),
+        "teacher_temperature_fit_rows": (
+            len(views.teacher_temperature_fit)
+            if views.teacher_temperature_fit is not None else None
+        ),
         "student_labeled_rows": len(views.student_labeled),
         "student_hidden_rows": len(views.student_hidden),
         "hidden_view_has_targets": hasattr(views.student_hidden, "targets"),
@@ -44,10 +57,18 @@ def main() -> None:
         action="store_true",
         help="Permit a draft manifest only for this read-only preflight; never starts training.",
     )
+    parser.add_argument(
+        "--require-teacher-temperature-fit",
+        action="store_true",
+        help="Fail closed unless the known-only Pilot-C temperature-fit role is present and valid.",
+    )
     args = parser.parse_args()
     print(json.dumps(
         summarize_training_protocol(
-            args.data_root, args.manifest, allow_draft_audit=args.allow_draft_audit
+            args.data_root,
+            args.manifest,
+            allow_draft_audit=args.allow_draft_audit,
+            require_teacher_temperature_fit=args.require_teacher_temperature_fit,
         ),
         indent=2,
         sort_keys=True,

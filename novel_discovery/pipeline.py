@@ -1985,6 +1985,7 @@ def train_one_epoch_student(
     pseudo_feature_noise: float = 0.05,
     uncertainty_target_mode: str = "confidence",
     temperature: float = 2.0,
+    teacher_target_temperature: float = 1.0,
     kd_mode: str = "uncertainty",
     kd_uncertainty_source: str = "head",
     kd_mc_samples: int = 4,
@@ -2408,6 +2409,14 @@ def train_one_epoch_student(
                 mc_samples=kd_mc_samples,
                 logits_source=kd_logits_source,
             )
+            if not math.isfinite(float(teacher_target_temperature)) or float(teacher_target_temperature) <= 0:
+                raise ValueError("teacher_target_temperature must be finite and positive")
+            if float(teacher_target_temperature) != 1.0:
+                from .teacher_temperature import scale_teacher_logits_for_kd
+
+                teacher_kd_logits = scale_teacher_logits_for_kd(
+                    teacher_kd_logits, float(teacher_target_temperature)
+                )
         if kd_mode == "quality_aware":
             diagnostic_kd_weights = teacher_quality_weights(
                 teacher_kd_logits,

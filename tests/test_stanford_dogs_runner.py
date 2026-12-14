@@ -30,6 +30,7 @@ def _sealed_report():
             "pretrained": False, "cluster_k": "auto", "evaluation_access": "sealed",
             "input_protocol": dict(STANFORD_DOGS_INPUT_PROTOCOL),
             "temperature": 2.0, "uncertainty_weight_mode": "mean_normalized",
+            "teacher_target_temperature": 1.0,
             "kd_logits_source": "deterministic", "kd_mc_samples": 4,
             "optimizer": "AdamW", "learning_rate": 1e-3, "weight_decay": 1e-4,
             "encoder_lr_scale": 1.0, "freeze_bn_stats": False,
@@ -262,6 +263,34 @@ def test_student_rejects_mismatched_or_failed_teacher(field, value, message):
         )
 
 
+def test_pilot_c_student_requires_same_passed_gate_temperature_and_protocol():
+    checkpoint = {
+        "manifest_sha256": "a" * 64,
+        "seed": 7,
+        "teacher_gate": {"passed": True},
+        "temperature_gate": {"gate_passed": True, "final_temperature_fit": {"temperature": 3.0}},
+        "teacher_target_temperature": 3.0,
+        "protocol_id": "dogs-four-arm-v1-pilot-c-tempcal",
+        "known_classes": ["breed-a", "breed-b"],
+    }
+    validate_teacher_checkpoint(
+        checkpoint,
+        manifest_sha256="a" * 64,
+        seed=7,
+        known_classes=["breed-a", "breed-b"],
+        protocol_id="dogs-four-arm-v1-pilot-c-tempcal",
+    )
+    checkpoint["teacher_target_temperature"] = 2.0
+    with pytest.raises(ValueError, match="differs from its OOF gate"):
+        validate_teacher_checkpoint(
+            checkpoint,
+            manifest_sha256="a" * 64,
+            seed=7,
+            known_classes=["breed-a", "breed-b"],
+            protocol_id="dogs-four-arm-v1-pilot-c-tempcal",
+        )
+
+
 def test_successful_dry_run_exposes_only_training_side_metadata(tmp_path):
     manifest = _make_frozen_runner_fixture(tmp_path)
     arms = build_paired_recipe_template(manifest, seed=7, teacher_checkpoint="teacher.pt")
@@ -273,7 +302,7 @@ def test_successful_dry_run_exposes_only_training_side_metadata(tmp_path):
     assert report["training_started"] is False
     assert set(report["readiness"]) == {
         "manifest_sha256", "known_classes", "teacher_fit_rows", "selection_rows",
-        "calibration_rows", "student_labeled_rows", "student_hidden_rows",
+        "calibration_rows", "teacher_temperature_fit_rows", "student_labeled_rows", "student_hidden_rows",
         "hidden_view_has_targets", "hidden_view_has_labels", "read_only_preflight",
         "training_started",
     }

@@ -8,8 +8,9 @@ hidden pool never exposes class labels.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from collections import Counter
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterable
 
 from PIL import Image
@@ -52,7 +53,42 @@ def _paths_only_role(payload: dict[str, Any], role: str) -> set[str]:
     return set(_record_paths(payload.get("paths", ()), "image"))
 
 
-def validate_training_manifest(payload: dict[str, Any]) -> None:
+def _validate_known_label_records(
+    records: Iterable[Any], known_classes: tuple[str, ...], role: str
+) -> list[str]:
+    """Validate paths and contiguous known targets for a labeled known role."""
+    label_map = {name: index for index, name in enumerate(known_classes)}
+    paths: list[str] = []
+    counts: Counter[str] = Counter()
+    for record in records:
+        if not isinstance(record, dict):
+            raise ValueError(f"{role} records must contain image and known_target fields")
+        image = record.get("image")
+        target = record.get("known_target")
+        if not isinstance(image, str) or not image:
+            raise ValueError(f"{role} record is missing a non-empty image path")
+        normalized = PurePosixPath(image.replace("\\", "/"))
+        if normalized.is_absolute() or ".." in normalized.parts or len(normalized.parts) != 2:
+            raise ValueError(f"{role} contains an unsafe or malformed image path")
+        breed = normalized.parts[0]
+        if breed not in label_map:
+            raise ValueError(f"{role} contains a path outside the known classes")
+        if isinstance(target, bool) or not isinstance(target, int) or target != label_map[breed]:
+            raise ValueError(f"{role} known_target does not match the frozen known-class map")
+        paths.append(image)
+        counts[breed] += 1
+    if not paths or len(paths) != len(set(paths)):
+        raise ValueError(f"{role} is empty or contains duplicate paths")
+    if set(counts) != set(known_classes):
+        raise ValueError(f"{role} must cover every known class")
+    if len(set(counts.values())) != 1:
+        raise ValueError(f"{role} must have the same number of rows per known class")
+    return paths
+
+
+def validate_training_manifest(
+    payload: dict[str, Any], *, require_teacher_temperature_fit: bool = False
+) -> None:
     """Reject malformed training roles before building any dataset view.
 
     This checks only path and role metadata.  It deliberately does not load
@@ -65,15 +101,25 @@ def validate_training_manifest(payload: dict[str, Any]) -> None:
         calibration = set(_record_paths(roles["calibration"], "image"))
         labeled = set(_record_paths(payload["student_known_labeled"]["records"], "image"))
         hidden = _paths_only_role(payload["unlabeled_train_pool"], "unlabeled_train_pool")
+        known_classes = tuple(payload["candidate_split"]["known_classes"])
+        temperature_records = roles.get("teacher_temperature_fit")
+        if require_teacher_temperature_fit and temperature_records is None:
+            raise ValueError("manifest is missing teacher_temperature_fit role")
+        temperature_fit = (
+            set(_validate_known_label_records(
+                temperature_records, known_classes, "teacher_temperature_fit"
+            ))
+            if temperature_records is not None else set()
+        )
     except (KeyError, TypeError) as error:
         raise ValueError("manifest is missing required training role metadata") from error
 
-    if not _disjoint(fit, selection, calibration):
-        raise ValueError("teacher fit, selection, and calibration roles overlap")
+    if not _disjoint(fit, selection, calibration, temperature_fit):
+        raise ValueError("teacher fit, selection, calibration, and temperature-fit roles overlap")
     if not labeled <= fit:
         raise ValueError("student labeled paths must be a subset of teacher fit")
-    if hidden & (selection | calibration | labeled):
-        raise ValueError("hidden pool overlaps selection, calibration, or labeled paths")
+    if hidden & (selection | calibration | temperature_fit | labeled):
+        raise ValueError("hidden pool overlaps a reserved known role or labeled paths")
     if not fit - labeled <= hidden:
         raise ValueError("hidden pool must contain every unlabeled teacher-fit path")
 
@@ -82,7 +128,7 @@ def validate_training_manifest(payload: dict[str, Any]) -> None:
         if not isinstance(final, dict):
             raise ValueError("final_evaluation must be an object")
         final_paths = _paths_only_role(final, "final_evaluation")
-        if final_paths & (fit | selection | calibration | labeled | hidden):
+        if final_paths & (fit | selection | calibration | temperature_fit | labeled | hidden):
             raise ValueError("final evaluation paths overlap a training-side role")
 
 
@@ -97,6 +143,7 @@ class StanfordDogsTrainingViews:
     student_hidden: StanfordDogsImageView
     known_classes: tuple[str, ...]
     manifest_path: Path
+    teacher_temperature_fit: StanfordDogsImageView | None = None
 
 
 class StanfordDogsKnownRoleDataset(Dataset):
@@ -175,6 +222,7 @@ def load_stanford_dogs_training_views(
     train_transform: Callable[[Image.Image], Any] | None = None,
     evaluation_transform: Callable[[Image.Image], Any] | None = None,
     require_frozen: bool = True,
+    require_teacher_temperature_fit: bool = False,
 ) -> StanfordDogsTrainingViews:
     """Load only training-side views from a role manifest.
 
@@ -198,12 +246,19 @@ def load_stanford_dogs_training_views(
     known_roles = payload.get("known_roles")
     if not isinstance(known_roles, dict) or not isinstance(known_roles.get("records"), dict):
         raise ValueError("manifest is missing known role records")
-    validate_training_manifest(payload)
+    validate_training_manifest(
+        payload, require_teacher_temperature_fit=require_teacher_temperature_fit
+    )
     records = known_roles["records"]
     try:
         fit_paths = _record_paths(records["train"], "image")
         selection_paths = _record_paths(records["selection"], "image")
         calibration_paths = _record_paths(records["calibration"], "image")
+        temperature_records = records.get("teacher_temperature_fit")
+        temperature_fit_paths = (
+            _record_paths(temperature_records, "image")
+            if temperature_records is not None else None
+        )
         labeled_paths = _record_paths(payload["student_known_labeled"]["records"], "image")
         hidden_paths = _record_paths(payload["unlabeled_train_pool"]["paths"], "image")
     except KeyError as error:
@@ -233,4 +288,11 @@ def load_stanford_dogs_training_views(
         ),
         known_classes=known_classes,
         manifest_path=manifest_path.resolve(),
+        teacher_temperature_fit=(
+            StanfordDogsImageView(
+                root, split="train", label_policy="known_train", known_classes=known_classes,
+                paths=temperature_fit_paths, transform=evaluation_transform,
+            )
+            if temperature_fit_paths is not None else None
+        ),
     )

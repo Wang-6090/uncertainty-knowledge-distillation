@@ -15,6 +15,7 @@ from novel_discovery.stanford_dogs_protocol import (
     build_stanford_dogs_unlabeled_two_view_dataset,
     load_stanford_dogs_training_views,
     load_stanford_dogs_final_evaluation_view,
+    validate_training_manifest,
 )
 from scripts.inspect_stanford_dogs_training_protocol import summarize_training_protocol
 
@@ -45,6 +46,7 @@ def _dogs_root_and_manifest(root: Path, *, status: str = "frozen; test only") ->
             "train": [{"image": paths[known][0]}, {"image": paths[known][1]}],
             "selection": [{"image": paths[known][2]}],
             "calibration": [{"image": paths[known][3]}],
+            "teacher_temperature_fit": [{"image": paths[known][4], "known_target": 0}],
         }},
         "student_known_labeled": {"records": [{"image": paths[known][0], "known_target": 0}]},
         "unlabeled_train_pool": {"paths_only": True, "paths": [paths[known][1], paths[novel][0]]},
@@ -66,6 +68,49 @@ def test_training_views_enforce_role_and_label_isolation(tmp_path):
     assert views.student_labeled[0][1] == 0
     assert not hasattr(views.student_hidden, "targets")
     assert not hasattr(views.student_hidden, "labels")
+    assert views.teacher_temperature_fit is not None
+
+
+def test_temperature_fit_role_requires_explicit_opt_in_and_returns_known_labels(tmp_path):
+    manifest_path = _dogs_root_and_manifest(tmp_path)
+    payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    payload["known_roles"]["records"].pop("teacher_temperature_fit")
+    manifest_path.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError, match="missing teacher_temperature_fit"):
+        load_stanford_dogs_training_views(tmp_path, manifest_path, require_teacher_temperature_fit=True)
+
+    payload["known_roles"]["records"]["teacher_temperature_fit"] = [
+        {"image": "n00000000-breed0/n00000000_0005.jpg", "known_target": 0}
+    ]
+    manifest_path.write_text(json.dumps(payload), encoding="utf-8")
+    views = load_stanford_dogs_training_views(
+        tmp_path, manifest_path, require_teacher_temperature_fit=True
+    )
+    assert views.teacher_temperature_fit is not None
+    assert len(views.teacher_temperature_fit) == 1
+    assert views.teacher_temperature_fit[0][1] == 0
+
+
+@pytest.mark.parametrize("bad_record", [
+    {"image": "n00000001-breed1/breed1_0001.jpg", "known_target": 0},
+    {"image": "n00000000-breed0/bad_target.jpg", "known_target": 1},
+])
+def test_temperature_fit_role_rejects_unknown_paths_and_wrong_targets(tmp_path, bad_record):
+    manifest_path = _dogs_root_and_manifest(tmp_path)
+    payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    payload["known_roles"]["records"]["teacher_temperature_fit"] = [bad_record]
+    with pytest.raises(ValueError, match="teacher_temperature_fit"):
+        validate_training_manifest(payload, require_teacher_temperature_fit=True)
+
+
+def test_temperature_fit_role_must_be_disjoint_from_student_pool(tmp_path):
+    manifest_path = _dogs_root_and_manifest(tmp_path)
+    payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    payload["unlabeled_train_pool"]["paths"].append(
+        payload["known_roles"]["records"]["teacher_temperature_fit"][0]["image"]
+    )
+    with pytest.raises(ValueError, match="hidden pool overlaps"):
+        validate_training_manifest(payload, require_teacher_temperature_fit=True)
 
 
 def test_draft_manifest_is_rejected_by_default(tmp_path):
@@ -121,6 +166,7 @@ def test_preflight_reports_only_training_side_readiness_facts(tmp_path):
     report = summarize_training_protocol(tmp_path, manifest_path)
     assert report["known_classes"] == 1
     assert report["teacher_fit_rows"] == 2
+    assert report["teacher_temperature_fit_rows"] == 1
     assert report["student_hidden_rows"] == 2
     assert report["hidden_view_has_targets"] is False
     assert report["hidden_view_has_labels"] is False
