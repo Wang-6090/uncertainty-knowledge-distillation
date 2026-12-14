@@ -1,6 +1,6 @@
 # Stanford Dogs Pilot-C 执行交接单
 
-**状态：方案已批准，manifest 已冻结；尚未发布干净执行版 commit，也未授权开始训练。本交接单可用于获取和准备，正式训练须等负责人另发开始通知。**
+**状态：方案已批准，manifest 已冻结，release commit 已发布，真实数据 GPU smoke 已通过；尚未授权开始正式训练。本交接单可用于获取和准备，正式训练须等负责人另发开始通知。**
 
 ## 实验目的
 
@@ -14,12 +14,13 @@
 - Frozen manifest SHA-256：`233b97a9a7a755fe5c129b0d059269e29f17eda5563a7d58b7452d53ef00d809`
 - Approval record：`runs/dogs_pilot_c_design_v5_20261214/approval_record.json`
 - Frozen manifest：`runs/dogs_pilot_c_design_v5_20261214/frozen_manifest.json`
+- 执行代码 release SHA：`a808249e3ed4125ed763f7a3fea06dcc13dba4bc`，分支 `codex/wxy-3407-audit`
 
 负责人在正式通知执行前还需：
 
 1. 逐图 manifest 由负责人通过加密压缩包私下发送；压缩包仅含 frozen manifest，密码通过另一渠道发送。不要公开上传逐图 manifest、完整 audit 路径清单、checkpoint 或数据。
-2. 发布包含本交接涉及代码的干净 release commit，并明确执行人必须使用的完整 commit SHA。当前工作区尚未提交或推送，不能把当前 HEAD 当作执行版本。
-3. 明确正式开始时间；执行人不得用其他 seed、manifest、代码版本或 gate 替换本协议。
+2. 负责人通过私下渠道发送 frozen manifest 加密压缩包，并明确正式开始时间。不得使用 draft manifest。
+3. 执行人必须 checkout 上述完整 release SHA；不得用其它 seed、manifest、代码版本或 gate 替换本协议。
 
 ## 执行人获取材料
 
@@ -30,7 +31,7 @@
 
 ## 运行前检查
 
-冻结后负责人在本地完成只读 preflight，role rows 与 draft 一致、hidden 无 labels/targets，且 `training_started=false`；也完成两批真实数据 teacher/student GPU smoke，包含 `teacher_target_temperature=3.0` 的接口路径，fingerprint 匹配、loss finite、无 checkpoint、无正式训练。报告保存在受限本地 runs 目录。由于该 smoke 运行在发布前工作区，执行人仍须在指定干净 release SHA 上复跑。以下命令中的 `<DATA_ROOT>`、`<FROZEN_MANIFEST>`、`<AUDIT_JSON>`、`<RUN_ROOT>` 和 `<DEVICE>` 由执行人替换为执行环境对应位置；不要把负责人的本机绝对路径抄入记录。
+冻结后负责人完成只读 preflight，role rows 与 draft 一致、hidden 无 labels/targets，且 `training_started=false`；还在 release SHA 上完成两批真实数据 teacher/student GPU smoke，包含 `teacher_target_temperature=3.0` 的接口路径，fingerprint 匹配、loss finite、无 checkpoint、无正式训练。汇总见本交接单对应实验日志。以下命令中的 `<DATA_ROOT>`、`<FROZEN_MANIFEST>`、`<AUDIT_JSON>`、`<RUN_ROOT>` 和 `<DEVICE>` 由执行人替换为执行环境对应位置；不要把负责人的本机绝对路径抄入记录。
 
 ```bash
 git rev-parse HEAD

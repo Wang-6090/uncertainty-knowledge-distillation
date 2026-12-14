@@ -1,8 +1,14 @@
 {
   "protocol_id": "dogs-four-arm-v1-pilot-c-tempcal",
   "status": "protocol_approved; manifest_frozen; no_training_started",
+  "release": {
+    "branch": "codex/wxy-3407-audit",
+    "commit": "a808249e3ed4125ed763f7a3fea06dcc13dba4bc",
+    "pushed": true,
+    "clean_worktree_after_commit": true
+  },
   "local_gpu_smoke": {
-    "status": "passed_on_pre_release_worktree; must_repeat_on_clean_release_sha",
+    "status": "passed_on_release_sha",
     "device": "NVIDIA GeForce RTX 4060 Laptop GPU",
     "real_data_fingerprint_match": true,
     "teacher_student_losses_finite": true,
