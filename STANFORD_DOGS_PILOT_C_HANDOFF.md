@@ -14,6 +14,7 @@
 - Frozen manifest SHA-256：`233b97a9a7a755fe5c129b0d059269e29f17eda5563a7d58b7452d53ef00d809`
 - Approval record：`runs/dogs_pilot_c_design_v5_20261214/approval_record.json`
 - Frozen manifest：`runs/dogs_pilot_c_design_v5_20261214/frozen_manifest.json`
+- 已准备 manifest-only AES-256 压缩包：`frozen_manifest_aes256.zip`；archive SHA-256：`3193876fd8dc2cdaa42211a9c6f8f6b0e3c8cb63314cd9e66778c2609e383fce`。它保存在受限运行目录，不在 GitHub；负责人需通过私下渠道发送压缩包，口令另一路发送。
 - 执行代码 release SHA：`a808249e3ed4125ed763f7a3fea06dcc13dba4bc`，分支 `codex/wxy-3407-audit`
 
 负责人在正式通知执行前还需：
@@ -25,7 +26,7 @@
 ## 执行人获取材料
 
 - 从负责人指定的 GitHub 仓库分支获取其指定的**完整 release commit SHA**。记录 `git rev-parse HEAD` 与 `git status --short`；工作区必须干净。
-- 从负责人私下渠道接收上述加密 manifest 压缩包并解压到安全位置。只用 freeze record 所绑定的 manifest，不得使用 draft。
+- 从负责人私下渠道接收上述加密 manifest 压缩包并使用 7-Zip 解压到安全位置；核对压缩包 SHA-256 和解压后 manifest SHA-256。只用 freeze record 所绑定的 manifest，不得使用 draft。
 - 从 [Stanford Dogs 官方发布页](https://vision.stanford.edu/aditya86/ImageNetDogs/main.html)获取 `images.tar`、`annotation.tar` 和 `lists.tar`，解压后应有 `images/Images`、`annotation/Annotation`、`lists`。不需要下载预计算特征文件。
 - 在执行环境运行完整数据 audit，生成本次环境自己的 audit JSON；其数据 fingerprint、官方列表、source hashes 必须与 frozen manifest 一致。audit JSON 可能含逐图路径，应按受限材料处理，不上传公开 GitHub。
 

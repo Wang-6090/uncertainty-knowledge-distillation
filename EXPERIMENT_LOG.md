@@ -11051,3 +11051,5 @@ teacher runner 已按 accuracy-best checkpoint 恢复权重后执行三折 poole
 在该精确 commit 上，以 RTX 4060 Laptop GPU 对 frozen manifest 和匹配数据执行真实数据 teacher/student 两批 smoke，另用 dummy `teacher_target_temperature=3.0` 检验温度分支。结果：fingerprint 匹配；72 类；teacher-fit 4,985、temperature-fit 720、selection/calibration 各 720、student-labeled 2,483、hidden 7,288；hidden 无 labels/targets；teacher/student stats finite；双视图 64 对中 31 对相同、平均绝对差 0.3071；峰值显存约 teacher 2,334 MB、student 3,283 MB；无 checkpoint 保存、未训练。报告留在本地受限文件 `runs/dogs_pilot_c_design_v5_20261214/gpu_smoke_release_a808249.json`。这只是 plumbing smoke，不是 Pilot-C 实验结果，也没有得到正式 `T_cal`。
 
 执行人现在可从 GitHub checkout 此 release SHA，按负责人私下发送的 encrypted manifest 包做独立数据 fingerprint/preflight；负责人另行通知后才运行正式 teacher。Teacher gate 未通过就停止，只有通过后才能跑四个 student arms。Final labels 仍保持 sealed。
+
+已另外生成 manifest-only WinZip AES-256 加密包，受限本地文件 `runs/dogs_pilot_c_design_v5_20261214/frozen_manifest_aes256.zip`，archive SHA-256 `3193876fd8dc2cdaa42211a9c6f8f6b0e3c8cb63314cd9e66778c2609e383fce`；解密后唯一成员 `frozen_manifest.json` 的 SHA 与 frozen manifest 一致，AES-256 加密往返验证通过。密码未放入文档或 Git，负责人需私下把压缩包和另一路口令交执行人。未创建学生/教师训练 checkpoint，未启动正式训练。
