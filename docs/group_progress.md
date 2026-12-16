@@ -66,9 +66,23 @@ standard-KD 的 AUROC 为 0.5674 对 0.5487，未知覆盖为 7.40% 对 5.36%，
 完整结果、计分局限、bug 更正和实验边界见根目录
 `STANFORD_DOGS_PILOT_C_EVALUATION_20261216.md`。不基于此次 final 结果回选参数或模型。
 
+## CIFAR-100 MC dropout teacher pilot（2026-12-16）
+
+在 AutoDL RTX 2080 Ti 上按同一配对 preflight 完成 T0/T1 各 15 epoch：训练时关闭/开启
+feature dropout。T1 known-selection accuracy 为 61.17%，T0 为 59.13%；NLL/Brier 也在
+该 selection role 上改善。三次固定 MC seed 的 MI 错误排序 AUROC 均值分别约为 0.795
+和 0.779，但仍低于 max-softmax 基线 0.824 和 0.828；`exp(-MI)` 权重 ESS fraction
+分别为 0.99996 和 0.99925，几乎均匀。
+
+此 pilot 的 selection 用于 checkpoint 选择，且只有一个 split/训练 seed，不能当独立
+泛化结论，也没有测学生 KD 或新类发现效果。当前不启动 MC-weighted student KD；先在新
+训练 seed/独立 known 诊断角色复核教师收益及 MI 排序。详细结果见
+[`CIFAR100_MC_DROPOUT_SERVER_PILOT_20261216.md`](../CIFAR100_MC_DROPOUT_SERVER_PILOT_20261216.md)。
+
 ## 下一步怎么做
 
-1. 补 3 个 seed，确认结果是否稳定。
+1. 为 CIFAR-100 dropout pilot 补独立训练 seed/known 诊断角色；普通发现主线的 seed 补充
+   与此 teacher pilot 分开报告，确认各自结果稳定性。
 2. 决定主线版本，保留最稳的蒸馏和检测组合。
 3. 增加真正的新类发现训练：无标签发现池 + 双视图一致性 + 自动估计 K。
 4. 再做轻量学生实验，补参数量、推理速度和压缩收益。

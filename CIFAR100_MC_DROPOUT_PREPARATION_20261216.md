@@ -1,7 +1,9 @@
 # CIFAR-100 MC dropout 路径修正准备（2026-12-16）
 
-**最新状态：已导出完整 T0/T1 配置，并通过真实 CIFAR known 数据、ResNet-34 和 GPU 的
-配对 preflight。可用于下述内部开发性 teacher pilot；尚未开始正式训练，也没有效果结论。**
+**最新状态（2026-12-16 更新）：T0/T1 均已在服务器完成 15 epochs，known-only
+MC 诊断也已完成。结果仅为单 split、单训练 seed 的开发性诊断；MC MI 未胜过
+max-softmax 基线且 ESS 接近 1，暂不进入 MC-weighted student KD。结果与限制见
+[`CIFAR100_MC_DROPOUT_SERVER_PILOT_20261216.md`](CIFAR100_MC_DROPOUT_SERVER_PILOT_20261216.md)。**
 
 ## 本阶段完成内容
 
