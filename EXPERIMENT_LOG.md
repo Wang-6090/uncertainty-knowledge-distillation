@@ -11057,3 +11057,9 @@ teacher runner 已按 accuracy-best checkpoint 恢复权重后执行三折 poole
 ### 2026-12-15：Pilot-C student 训练中途暂停
 
 负责人要求暂停至次日。停止前，CE 与 standard-KD 已各完成 20 epoch，checkpoint/record 已写入；standard-KD checkpoint 的 manifest SHA、teacher SHA、protocol、arm 与 `T_cal=3.185532294547345` 绑定核对一致。head uncertainty-KD 正在训练时被中断，完成 3/20 epoch：最新 selection accuracy 0.1361、NLL 3.5279，当前 best 为 epoch 3。`best_partial.pt` 与三轮 `epoch_history.jsonl` 保留；因未完成 20 epoch，没有 `student.pt` / `student_record.json`，该 arm 不是完整实验结果，不得纳入比较或 sealed final。进程已停止。明日需为 head uncertainty-KD 使用新的未占用输出目录，从头按相同 seed/recipe 重跑完整 20 epoch（不得将中断 partial 当作续训）；完成后再运行 MC epistemic-KD，最终四臂齐全并冻结前保持 final labels sealed。此次停止事实待补入提交。
+
+### 2026-12-16：AutoDL CIFAR-100 dropout teacher 配对 pilot 完成
+
+在负责人租用的 AutoDL RTX 2080 Ti（PyTorch 2.5.1+cu124、torchvision 0.20.1+cu124）按已通过 preflight 的提交 `d867022` 完成 T0/T1 各 15 epoch。T0 训练期 feature dropout 关闭，best epoch 15，known-selection accuracy 59.13%；T1 开启，best epoch 9，known-selection accuracy 61.17%。同一 3,000-row known-selection 上的开发性诊断：T0→T1 NLL 1.9741→1.4862、Brier 0.5998→0.5296；MI error AUROC 均值 0.7786→0.7951，但仍低于 max-softmax 基线 0.8277→0.8240。`exp(-MI)` 权重 ESS fraction 为 0.99925/0.99996，显示 MC 重加权近乎均匀。三个 MC seed 是同一 checkpoint 的重复推理，不是独立训练 seed；selection 参与 checkpoint 选择，所有指标仅作开发诊断。
+
+结论：训练期 dropout 对这次 teacher 的已知分类/概率指标有描述性改善，但没有证明 uncertainty-KD 或新类发现收益；MC MI 尚未胜过简单 max-softmax，且权重区分度很弱，暂不启动 MC-weighted student KD。若继续，应以新训练 seed/独立 known 诊断角色复核 teacher 与 MI 排序。T0 曾残留一个暂停进程，checkpoint/history 已完整保存后清理；T1 主进程与四个 DataLoader worker 正常完成。服务器终端的 tqdm 回车刷新造成显示混乱，不影响落盘产物。完整结果、边界及 AutoDL 产物清单见 [`CIFAR100_MC_DROPOUT_SERVER_PILOT_20261216.md`](CIFAR100_MC_DROPOUT_SERVER_PILOT_20261216.md)。
