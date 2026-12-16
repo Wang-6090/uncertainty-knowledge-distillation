@@ -38,6 +38,34 @@
 - 对未知样本的检测仍偏弱，误接收率还比较高。
 - 聚类指标有改善空间，尤其是 ARI 偏低。
 
+## Stanford Dogs Pilot-C 训练与冻结记录（2026-12-15）
+
+本阶段完成了 Stanford Dogs 外部验证 Pilot-C 的四臂训练。它与上面的 CIFAR-100
+结果保持独立，不能合并为同一张结果表，也不能据 known-only 选点指标直接声称新类发现
+效果提升。
+
+- 运行身份：`dogs-four-arm-v1-pilot-c-tempcal`，seed `20261208`；同一冻结 manifest、
+  同一通过 gate 的 teacher、同一固定温度 `T_cal=3.185532294547345`。
+- 四臂均完成固定的 20 个 epoch：CE、standard-KD、head uncertainty-KD、MC epistemic-KD。
+- known-selection 的 checkpoint 选点分别为：CE epoch 10（15.83%）、standard-KD epoch 15
+  （21.94%）、head uncertainty-KD epoch 13（21.67%）、MC epistemic-KD epoch 7（22.36%）。
+  这些数值只用于既定的 known-only checkpoint selection。
+- 每个 checkpoint 的 arm、manifest SHA、teacher checkpoint SHA、协议与温度绑定均已复核。
+  所有 student record 均标记 `final_evaluation_accessed=false`。
+- 已生成受限的 `freeze_record.json`：它锁定四个 checkpoint、四个 recipe、teacher、manifest
+  与 sealed evaluator 模块；freeze 本身未读取 final 标签。
+
+2026-12-16 已按负责人指令完成单次 sealed final evaluation。head uncertainty-KD 相比
+standard-KD 的 AUROC 为 0.5674 对 0.5487，未知覆盖为 7.40% 对 5.36%，候选纯度
+为 50.70% 对 40.89%。但四臂未知覆盖都不足 8%，混合候选池 ARI 仅约 0.0025–0.0066，
+尚不足以声称可靠新类发现收益。
+
+本次发现冻结 evaluator 的 known accuracy 遗漏内部/全局标签映射，已通过独立计分
+补算修正，保留原报告和冻结代码。更正 known accuracy：CE 14.24%、standard-KD
+20.13%、head uncertainty-KD 19.80%、MC epistemic-KD 17.56%；四臂旧口径计数均复核一致。
+完整结果、计分局限、bug 更正和实验边界见根目录
+`STANFORD_DOGS_PILOT_C_EVALUATION_20261216.md`。不基于此次 final 结果回选参数或模型。
+
 ## 下一步怎么做
 
 1. 补 3 个 seed，确认结果是否稳定。

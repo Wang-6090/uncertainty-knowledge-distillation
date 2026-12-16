@@ -638,6 +638,11 @@ def build_parser():
         p.add_argument("--proj-dim", type=int, default=128)
         p.add_argument("--dropout", type=float, default=0.2)
         p.add_argument(
+            "--training-feature-dropout", action="store_true",
+            help=("Opt-in new recipe: apply feature dropout during ordinary training "
+                  "as well as explicit MC inference. Historical default is MC-only."),
+        )
+        p.add_argument(
             "--rejection-feature-dim",
             type=int,
             default=0,
@@ -3205,6 +3210,12 @@ def load_checkpoint(
     if load_mode not in {"full", "classification_only"}:
         raise ValueError("load_mode must be 'full' or 'classification_only'")
     ckpt = torch.load(path, map_location=device)
+    feature_dropout = ckpt.get("feature_dropout")
+    if feature_dropout is not None:
+        if not isinstance(feature_dropout, dict) or type(feature_dropout.get("training_enabled")) is not bool:
+            raise ValueError("invalid checkpoint feature_dropout metadata")
+        if float(feature_dropout.get("p", -1)) != float(getattr(model, "dropout_p", -2)):
+            raise ValueError("checkpoint feature dropout probability does not match model")
     if expected_known_classes is not None or expected_novel_classes is not None:
         checkpoint_known = ckpt.get("known_classes")
         checkpoint_novel = ckpt.get("novel_classes")
@@ -3228,6 +3239,11 @@ def load_checkpoint(
                 f"checkpoint={list(checkpoint_novel)} current={list(expected_novel_classes)}"
             )
     state_dict = ckpt["model"]
+    if hasattr(model, "training_feature_dropout"):
+        # Missing metadata is a historical MC-only checkpoint, not the CLI mode.
+        model.training_feature_dropout = (
+            feature_dropout["training_enabled"] if feature_dropout is not None else False
+        )
     if load_mode == "full":
         incompatible = model.load_state_dict(state_dict)
         if incompatible.missing_keys or incompatible.unexpected_keys:
@@ -3396,6 +3412,11 @@ def save_checkpoint(model, path, extra=None):
     payload = {"model": model.state_dict()}
     if extra:
         payload.update(extra)
+    if hasattr(model, "training_feature_dropout"):
+        payload["feature_dropout"] = {
+            "training_enabled": bool(model.training_feature_dropout),
+            "p": float(model.dropout_p),
+        }
     torch.save(payload, path)
 
 
@@ -4454,6 +4475,7 @@ def fit_teacher(args):
     model = build_model(
         len(bundle.known_classes),
         backbone=args.teacher_backbone or args.backbone,
+        training_feature_dropout=getattr(args, "training_feature_dropout", False),
         proj_dim=args.proj_dim,
         dropout=args.dropout,
         pretrained=args.pretrained,
@@ -5075,6 +5097,7 @@ def fit_student(args):
     teacher = build_model(
         len(bundle.known_classes),
         backbone=teacher_backbone,
+        training_feature_dropout=False,  # Restored from teacher checkpoint metadata.
         proj_dim=args.proj_dim,
         dropout=args.dropout,
         pretrained=args.pretrained,
@@ -5085,6 +5108,7 @@ def fit_student(args):
     student = build_model(
         len(bundle.known_classes),
         backbone=student_backbone,
+        training_feature_dropout=getattr(args, "training_feature_dropout", False),
         proj_dim=args.proj_dim,
         dropout=args.dropout,
         pretrained=args.pretrained,
@@ -6156,6 +6180,7 @@ def discover(args):
     model = build_model(
         len(bundle.known_classes),
         backbone=args.student_backbone or args.backbone,
+        training_feature_dropout=getattr(args, "training_feature_dropout", False),
         proj_dim=args.proj_dim,
         dropout=args.dropout,
         pretrained=args.pretrained,

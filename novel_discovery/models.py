@@ -120,6 +120,7 @@ class UKDNet(nn.Module):
         independent_rejection_encoder_init: str = "shared_backbone",
         independent_rejection_input_norm: str = "none",
         structure_feature_dim: int = 0,
+        training_feature_dropout: bool = False,
     ) -> None:
         super().__init__()
         if backbone == "mobilenet_v3_small":
@@ -129,6 +130,8 @@ class UKDNet(nn.Module):
                 backbone, pretrained=pretrained, cifar_stem=cifar_stem
             )
         self.dropout_p = dropout
+        # Opt in only for new recipes; old checkpoints used MC-only dropout.
+        self.training_feature_dropout = bool(training_feature_dropout)
         feat_dim = self.encoder.out_dim
         self.classifier = nn.Linear(feat_dim, num_classes)
         self.structure_feature_dim = int(structure_feature_dim)
@@ -257,7 +260,12 @@ class UKDNet(nn.Module):
                 backbone, pretrained=False, cifar_stem=cifar_stem
             )
 
-    def forward(self, x: torch.Tensor, stochastic: bool = False):
+    def forward(self, x: torch.Tensor, stochastic: bool | None = None):
+        # Explicit False supports deterministic training diagnostics/ODIN.
+        stochastic = (
+            self.training and self.training_feature_dropout
+            if stochastic is None else stochastic
+        )
         feat = self.encoder(x)
         feat = F.dropout(feat, p=self.dropout_p, training=stochastic)
         logits = self.classifier(feat)
@@ -373,6 +381,7 @@ def build_model(
     independent_rejection_encoder_init: str = "shared_backbone",
     independent_rejection_input_norm: str = "none",
     structure_feature_dim: int = 0,
+    training_feature_dropout: bool = False,
 ) -> UKDNet:
     return UKDNet(
         num_classes=num_classes,
@@ -386,4 +395,5 @@ def build_model(
         independent_rejection_encoder_init=independent_rejection_encoder_init,
         independent_rejection_input_norm=independent_rejection_input_norm,
         structure_feature_dim=structure_feature_dim,
+        training_feature_dropout=training_feature_dropout,
     )
