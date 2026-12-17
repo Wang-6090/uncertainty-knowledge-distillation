@@ -79,10 +79,20 @@ feature dropout。T1 known-selection accuracy 为 61.17%，T0 为 59.13%；NLL/B
 训练 seed/独立 known 诊断角色复核教师收益及 MI 排序。详细结果见
 [`CIFAR100_MC_DROPOUT_SERVER_PILOT_20261216.md`](../CIFAR100_MC_DROPOUT_SERVER_PILOT_20261216.md)。
 
+## CIFAR dropout seed 2197 复核（2026-12-17）
+
+本机完成 T0/T1 各 15 epoch，并在本轮独立于 checkpoint selection 的 1,500 known monitor
+rows 上做三次 MC 诊断。T1 的 monitor accuracy/NLL/Brier 好于 T0；但两臂 MI 错误排序
+AUROC 都低于 max-softmax，ESS 仍接近 1。只有一个新训练 seed，而且图像来源并非项目级
+fresh，因此是配方重复/held-out-within-run diagnostic，不能称独立图像确认，也没有证明
+uncertainty-KD 收益。当前不启动学生 MC-KD。完整表格与范围见
+[`CIFAR100_MC_DROPOUT_REPLICATION_RESULT_20261217.md`](../CIFAR100_MC_DROPOUT_REPLICATION_RESULT_20261217.md)。
+
 ## 下一步怎么做
 
-1. 为 CIFAR-100 dropout pilot 补独立训练 seed/known 诊断角色；普通发现主线的 seed 补充
-   与此 teacher pilot 分开报告，确认各自结果稳定性。
+1. 若继续验证 dropout teacher，补独立训练 seed，并维持本轮诊断角色不参与选点；或先
+   获得项目历史未使用的外部 known 图像后设计 fresh-image 确认。普通发现主线的 seed
+   补充与此 teacher pilot 分开报告。
 2. 决定主线版本，保留最稳的蒸馏和检测组合。
 3. 增加真正的新类发现训练：无标签发现池 + 双视图一致性 + 自动估计 K。
 4. 再做轻量学生实验，补参数量、推理速度和压缩收益。

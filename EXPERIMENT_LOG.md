@@ -11083,3 +11083,18 @@ known 类重叠 34/60，26 类在旧 pilot 中为 novel；尚未审计项目全�
 项目级 fresh data。专项测试 35 passed，代码、配置和交接文档已推送至
 `codex/wxy-3407-audit`，提交 `6802f32`。训练尚未开始；需要运行时先提醒负责人开
 AutoDL 服务器。
+
+负责人说明 AutoDL 被他人租用后，明确要求本机先开始。复核输出目录为空、代码 head 为
+`23f3596`、权重缓存可用后，在本机 RTX 4060 Laptop 顺序运行 T0→T1，关闭 tqdm 输出、
+分别保存日志。两臂各完成 15 epoch，history 连续完整；T0 best epoch 9、selection acc
+60.07%，T1 best epoch 14、selection acc 61.60%。随后只读运行 known monitor MC 诊断。
+Monitor 三个 MC seed 的均值：T0/T1 accuracy 57.80%/60.80%，NLL 2.4780/1.7212，
+Brier 0.5913/0.5549；MI 错误排序 AUROC 0.7979/0.8146，仍低于 max-softmax
+0.8049/0.8413；`exp(-MI)` ESS 0.99914/0.99991，权重依旧近乎均匀。
+
+按预登记暴露边界另报 seed2197 known split 中相对 seed2196 旧 pilot novel 的 26 类、
+650 monitor rows：T0 MI-baseline AUROC 差值 +0.0297，T1 −0.0326，排序优势不稳定，
+不据此挑模型。该类别子集不是项目级 fresh 数据；本轮仍只有一个新训练 seed。
+结论仍是不启动 MC-weighted student KD；需要再加独立训练 seed或取得真正未进入历史
+实验的外部 known 图像。完整结果见
+[`CIFAR100_MC_DROPOUT_REPLICATION_RESULT_20261217.md`](CIFAR100_MC_DROPOUT_REPLICATION_RESULT_20261217.md)。
