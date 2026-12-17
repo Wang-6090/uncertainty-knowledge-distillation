@@ -1,7 +1,9 @@
 import numpy as np
 import pytest
 
-from scripts.evaluate_cifar100_dropout_pair import summarize_predictions
+from scripts.evaluate_cifar100_dropout_pair import (
+    previous_pilot_unseen_class_indices, summarize_predictions,
+)
 
 
 def test_mi_ranking_and_probability_metrics_are_finite():
@@ -27,3 +29,9 @@ def test_error_auroc_is_undefined_without_errors():
 def test_bad_mi_values_fail(mi):
     with pytest.raises(ValueError):
         summarize_predictions(np.array([[3., 0.], [0., 3.]]), [0, 1], mi)
+
+
+def test_previous_pilot_unseen_class_indices_are_internal_positions():
+    current = [10, 20, 30, 40]
+    previous = [10, 30]
+    assert previous_pilot_unseen_class_indices(current, previous) == [1, 3]

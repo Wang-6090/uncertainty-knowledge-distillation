@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from train import build_known_only_teacher_bundle, fit_teacher, parse_args
-from novel_discovery.data import dataset_source_keys
+from novel_discovery.data import dataset_source_keys, make_class_split
 from novel_discovery.models import build_model
 from novel_discovery.pipeline import build_loader
 from novel_discovery.utils import set_seed
@@ -64,6 +64,15 @@ def state_sha(model):
 
 def validate_pair(configs):
     left, right = configs["t0"], configs["t1"]
+    expected_monitor = bool(left.get("known_monitor_split", False))
+    if bool(right.get("known_monitor_split", False)) != expected_monitor:
+        raise ValueError("paired roles must have identical monitor-split mode")
+    expected_seed = int(left["seed"])
+    if int(right["seed"]) != expected_seed:
+        raise ValueError("paired arms must use the same run seed")
+    expected_model_seed = int(left["model_seed"])
+    if int(right["model_seed"]) != expected_model_seed:
+        raise ValueError("paired arms must use the same model seed")
     differences = {key for key in set(left) | set(right) if left.get(key) != right.get(key)}
     if differences - OPERATIONAL_FIELDS != {"training_feature_dropout"}:
         raise ValueError(f"unexpected paired configuration differences: {sorted(differences)}")
@@ -72,13 +81,14 @@ def validate_pair(configs):
     for config in configs.values():
         required = {
             "command": "train_teacher", "dataset": "cifar100", "num_known": 60,
-            "seed": 2196, "model_seed": 2196, "image_size": 64, "transform_profile": "cifar",
+            "seed": expected_seed, "model_seed": expected_model_seed,
+            "image_size": 64, "transform_profile": "cifar",
             "batch_size": 64, "num_workers": 4, "epochs": 15, "backbone": "resnet34",
             "pretrained": True, "dropout": 0.2, "lr": 0.001, "weight_decay": 0.0001,
             "encoder_lr_scale": 1.0, "encoder_lr_decay": 1.0,
             "alpha_unc": 0.1, "uncertainty_target_mode": "confidence",
             "teacher_ema_decay": 0.99, "paired_teacher_loader_rng": True,
-            "known_only_teacher_data": True, "known_monitor_split": False,
+            "known_only_teacher_data": True, "known_monitor_split": expected_monitor,
             "known_split_mode": "random", "freeze_bn_stats": False, "freeze_encoder": False,
             "mixup_alpha": 0.0, "cifar_randaugment_ops": 0, "calibration_ratio": 0.0,
             "limit_train": 0, "limit_val": 0,
@@ -97,16 +107,25 @@ def validate_pair(configs):
     return sorted(differences)
 
 
-def export_pair(source, directory):
+def export_pair(source, directory, replication_seed=None):
     source = Path(source)
     original = json.loads(source.read_text(encoding="utf-8"))
     defaults = vars(parse_args(["train_teacher"]))
     common = {key: original.get(key, value) for key, value in defaults.items()}
-    common.update(model_seed=2196, seed=2196, known_monitor_split=False,
+    seed = 2196 if replication_seed is None else int(replication_seed)
+    run_root = (RUN_ROOT if replication_seed is None else
+                f"runs/cifar100_dropout_teacher_replication_s{seed}_20261217")
+    split_path = (original.get("split_path") if replication_seed is None else
+                  f"splits/semantic_hard/seed{seed}/cifar100_60_40_semantic_hard.json")
+    if not Path(split_path).is_file():
+        raise FileNotFoundError(f"requested class split does not exist: {split_path}")
+    common.update(model_seed=seed, seed=seed,
+                  known_monitor_split=(replication_seed is not None),
+                  split_path=split_path,
                   data_root="data", device="cuda", training_feature_dropout=False)
     configs = {}
     for arm in CONFIG_NAMES:
-        work_dir = f"{RUN_ROOT}/{arm}"
+        work_dir = f"{run_root}/{arm}"
         configs[arm] = dict(common, work_dir=work_dir,
                             teacher_ckpt=f"{work_dir}/teacher.pt",
                             training_feature_dropout=(arm == "t1"))
@@ -153,13 +172,28 @@ def preflight(configs, directory, output):
             raise FileExistsError("arm output already exists; do not reuse/overwrite a run")
     args = SimpleNamespace(**configs["t0"])
     bundle = build_known_only_teacher_bundle(args)
-    if getattr(bundle, "monitor", None) is not None:
-        raise ValueError("this development pilot must not construct a sealed monitor")
     role_keys = {"train": portable_keys(bundle.train), "selection": portable_keys(bundle.val)}
-    if len(role_keys["train"]) != 27000 or len(role_keys["selection"]) != 3000:
-        raise ValueError("unexpected known role sizes")
-    if set(role_keys["train"]) & set(role_keys["selection"]):
-        raise ValueError("training and selection overlap")
+    expected_sizes = {"train": 27000, "selection": 1500 if configs["t0"]["known_monitor_split"] else 3000}
+    if configs["t0"]["known_monitor_split"]:
+        if getattr(bundle, "monitor", None) is None:
+            raise ValueError("replication requires a separate known diagnostic role")
+        role_keys["diagnostic"] = portable_keys(bundle.monitor)
+        expected_sizes["diagnostic"] = 1500
+    elif getattr(bundle, "monitor", None) is not None:
+        raise ValueError("legacy pilot unexpectedly constructed a monitor role")
+    if any(len(role_keys[role]) != size for role, size in expected_sizes.items()):
+        raise ValueError(f"unexpected known role sizes: { {r: len(role_keys[r]) for r in role_keys} }")
+    role_sets = {role: set(keys) for role, keys in role_keys.items()}
+    for i, left in enumerate(role_sets):
+        for right in list(role_sets)[i + 1:]:
+            if role_sets[left] & role_sets[right]:
+                raise ValueError(f"known roles overlap: {left}/{right}")
+    previous_pilot_classes = set(map(int, make_class_split(
+        list(range(100)), 60, 2196,
+        ROOT / "splits/semantic_hard/seed2196/cifar100_60_40_semantic_hard.json",
+    )[0]))
+    current_known_classes = set(map(int, bundle.known_classes))
+    new_classes_vs_previous_pilot = current_known_classes - previous_pilot_classes
     init_hashes, records, forward_checks = {}, {}, {}
     for arm in ("t0", "t1"):
         config = configs[arm]
@@ -201,8 +235,11 @@ def preflight(configs, directory, output):
     if not all(value["finite_logits"] for value in forward_checks.values()):
         raise ValueError("non-finite GPU smoke logits")
     result = {
-        "protocol": "cifar100-feature-dropout-teacher-dev-v1",
-        "scope": "historical_known_development_only_not_independent_confirmation",
+        "protocol": ("cifar100-feature-dropout-teacher-dev-v1" if not configs["t0"]["known_monitor_split"]
+                     else "cifar100-feature-dropout-teacher-seed-replication-v1"),
+        "scope": ("historical_known_development_only_not_independent_confirmation"
+                  if not configs["t0"]["known_monitor_split"] else
+                  "new_seed_run_heldout_diagnostic_not_project_wide_fresh_image_confirmation"),
         "preflight_passed": True, "training_started": False,
         "configuration_differences": differences,
         "configs_sha256": {arm: file_sha(directory / name) for arm, name in CONFIG_NAMES.items()},
@@ -211,16 +248,30 @@ def preflight(configs, directory, output):
         "pretrained_sha256": INIT_SHA,
         "roles": {role: {"rows": len(keys), "ordered_source_sha256": json_sha(keys)}
                   for role, keys in role_keys.items()},
-        "diagnostic_role": "same_3000_known_selection_rows_exploratory_only",
-        "role_overlap_train_selection": 0,
+        "diagnostic_role": ("same_3000_known_selection_rows_exploratory_only"
+                            if not configs["t0"]["known_monitor_split"] else
+                            "1500_known_monitor_rows_not_used_for_checkpoint_selection"),
+        "role_overlap": {f"{left}/{right}": 0 for i, left in enumerate(role_sets)
+                         for right in list(role_sets)[i + 1:]},
+        "class_split_comparison_to_20261216_pilot": {
+            "prior_split_path": "splits/semantic_hard/seed2196/cifar100_60_40_semantic_hard.json",
+            "known_class_overlap": len(current_known_classes & previous_pilot_classes),
+            "current_known_previously_novel_class_count": len(new_classes_vs_previous_pilot),
+            "current_known_previously_novel_global_ids": sorted(new_classes_vs_previous_pilot),
+            "monitor_rows_in_previously_novel_classes": 25 * len(new_classes_vs_previous_pilot),
+            "scope_note": "unseen by the 2026-12-16 known-only pilot teacher roles only; no project-wide exposure claim",
+        },
         "initial_model_state_sha256": init_hashes,
         "paired_augmented_batches": records, "gpu_smoke": forward_checks,
         "future_diagnostics": {"teacher_source": "online_accuracy_best_only",
-                               "mc_samples": 4, "mc_seeds": [2026121601, 2026121602, 2026121603],
+                               "mc_samples": 4,
+                               "mc_seeds": ([2026121601, 2026121602, 2026121603]
+                                            if not configs["t0"]["known_monitor_split"] else
+                                            [2026121701, 2026121702, 2026121703]),
                                "temperature": 1.0, "comparison": "MI versus 1-max_softmax",
                                "automatic_student_promotion": False},
         "test_dataset_constructed": False, "unknown_view_constructed": False,
-        "monitor_dataset_constructed": False,
+        "monitor_dataset_constructed": bool(configs["t0"]["known_monitor_split"]),
         "runtime": {"python": platform.python_version(), "torch": torch.__version__,
                     "gpu": torch.cuda.get_device_name(0)},
         "code_sha256": {name: file_sha(ROOT / name) for name in (
@@ -241,16 +292,21 @@ def main():
     mode.add_argument("--preflight", action="store_true")
     mode.add_argument("--fit-arm", choices=("t0", "t1"))
     parser.add_argument("--execute", action="store_true")
+    parser.add_argument("--replication-seed", type=int, default=None,
+                        help="Export a new 450/25/25 known-role pair for this seed; does not imply fresh images.")
     parser.add_argument("--config-dir", type=Path, default=Path("."))
     parser.add_argument("--source-config", type=Path, default=Path(
         "runs/team_a_teacher_ema_20261205_s2196/train_teacher_config.json"))
     parser.add_argument("--preflight-record", type=Path, default=Path(RUN_ROOT) / "preflight.json")
     args = parser.parse_args()
     if args.export:
-        export_pair(args.source_config, args.config_dir)
+        export_pair(args.source_config, args.config_dir, args.replication_seed)
         print("Exported two complete configurations; no dataset or model constructed.")
         return
     configs = read_pair(args.config_dir)
+    if (configs["t0"]["known_monitor_split"] and
+            args.preflight_record == Path(RUN_ROOT) / "preflight.json"):
+        args.preflight_record = Path(configs["t0"]["work_dir"]).parent / "preflight.json"
     if args.preflight:
         preflight(configs, args.config_dir, args.preflight_record)
         return

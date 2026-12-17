@@ -40,6 +40,32 @@ def test_export_is_complete_paired_and_avoids_global_checkpoint(source_config, t
         assert configs[arm]["teacher_ckpt"] == configs[arm]["work_dir"] + "/teacher.pt"
 
 
+def test_replication_export_reserves_known_monitor_and_uses_new_run_root(source_config, tmp_path):
+    configs = export_pair(source_config, tmp_path, replication_seed=2197)
+    assert validate_pair(configs) == ["teacher_ckpt", "training_feature_dropout", "work_dir"]
+    for arm in ("t0", "t1"):
+        cfg = configs[arm]
+        assert cfg["seed"] == cfg["model_seed"] == 2197
+        assert cfg["known_monitor_split"] is True
+        assert cfg["split_path"] == "splits/semantic_hard/seed2197/cifar100_60_40_semantic_hard.json"
+        assert "replication_s2197_20261217" in cfg["work_dir"]
+        assert cfg["teacher_ckpt"] == cfg["work_dir"] + "/teacher.pt"
+
+
+def test_replication_pair_rejects_different_role_seed(source_config, tmp_path):
+    configs = export_pair(source_config, tmp_path, replication_seed=2197)
+    configs["t1"]["seed"] = 2198
+    with pytest.raises(ValueError, match="same run seed"):
+        validate_pair(configs)
+
+
+def test_pair_rejects_different_monitor_roles(source_config, tmp_path):
+    configs = export_pair(source_config, tmp_path)
+    configs["t1"]["known_monitor_split"] = True
+    with pytest.raises(ValueError, match="identical monitor-split"):
+        validate_pair(configs)
+
+
 @pytest.mark.parametrize("key,value", [("lr", 0.01), ("num_workers", 0),
                                        ("alpha_unc", 0.2), ("epochs", 1)])
 def test_extra_treatment_changes_fail(source_config, tmp_path, key, value):
