@@ -11098,3 +11098,10 @@ Brier 0.5913/0.5549；MI 错误排序 AUROC 0.7979/0.8146，仍低于 max-softma
 结论仍是不启动 MC-weighted student KD；需要再加独立训练 seed或取得真正未进入历史
 实验的外部 known 图像。完整结果见
 [`CIFAR100_MC_DROPOUT_REPLICATION_RESULT_20261217.md`](CIFAR100_MC_DROPOUT_REPLICATION_RESULT_20261217.md)。
+
+另完成最近工作审计，复核提交链、两轮配置/训练 history/checkpoint metadata/preflight hash/
+诊断均值。发现 seed2197 结果清单把“服务器/本地 preflight”误写成两种都执行；实际 AutoDL
+不可用，本轮只有本地 preflight 和本机训练，已修正文档并记录早期 preflight 文件为过程性
+记录。审计还明确两 seed 跨不同硬件/软件、当前不确定性不应晋级学生 KD、diagnostic ESS
+不是训练 batch 实际权重统计。详见
+[`CIFAR100_RECENT_WORK_AUDIT_20261217.md`](CIFAR100_RECENT_WORK_AUDIT_20261217.md)。

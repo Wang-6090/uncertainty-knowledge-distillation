@@ -48,4 +48,7 @@ T0 的 MI AUROC 均值为 0.8292、高于 max-softmax 0.7995；T1 的 MI AUROC �
    显示稳定、非近均匀的增量价值后再设计。
 
 产物位于 `runs/cifar100_dropout_teacher_replication_s2197_20261217/`：两臂 checkpoint、
-EMA、history、config、训练日志、服务器/本地 preflight 和 `teacher_pair_diagnostics.json`。
+EMA、history、config、训练日志、本地 preflight 和 `teacher_pair_diagnostics.json`。
+实际训练/诊断绑定的是 `preflight_local_final.json`；早期迭代的
+`preflight_local.json` 仅作过程记录，不是训练绑定记录。由于 AutoDL 当时不可用，本轮
+没有执行服务器 preflight 或在服务器训练。
