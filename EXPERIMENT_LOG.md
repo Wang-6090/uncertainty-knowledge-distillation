@@ -11063,3 +11063,9 @@ teacher runner 已按 accuracy-best checkpoint 恢复权重后执行三折 poole
 在负责人租用的 AutoDL RTX 2080 Ti（PyTorch 2.5.1+cu124、torchvision 0.20.1+cu124）按已通过 preflight 的提交 `d867022` 完成 T0/T1 各 15 epoch。T0 训练期 feature dropout 关闭，best epoch 15，known-selection accuracy 59.13%；T1 开启，best epoch 9，known-selection accuracy 61.17%。同一 3,000-row known-selection 上的开发性诊断：T0→T1 NLL 1.9741→1.4862、Brier 0.5998→0.5296；MI error AUROC 均值 0.7786→0.7951，但仍低于 max-softmax 基线 0.8277→0.8240。`exp(-MI)` 权重 ESS fraction 为 0.99925/0.99996，显示 MC 重加权近乎均匀。三个 MC seed 是同一 checkpoint 的重复推理，不是独立训练 seed；selection 参与 checkpoint 选择，所有指标仅作开发诊断。
 
 结论：训练期 dropout 对这次 teacher 的已知分类/概率指标有描述性改善，但没有证明 uncertainty-KD 或新类发现收益；MC MI 尚未胜过简单 max-softmax，且权重区分度很弱，暂不启动 MC-weighted student KD。若继续，应以新训练 seed/独立 known 诊断角色复核 teacher 与 MI 排序。T0 曾残留一个暂停进程，checkpoint/history 已完整保存后清理；T1 主进程与四个 DataLoader worker 正常完成。服务器终端的 tqdm 回车刷新造成显示混乱，不影响落盘产物。完整结果、边界及 AutoDL 产物清单见 [`CIFAR100_MC_DROPOUT_SERVER_PILOT_20261216.md`](CIFAR100_MC_DROPOUT_SERVER_PILOT_20261216.md)。
+
+### 2026-12-17：下一轮所谓“独立复核”的数据可行性审计
+
+检查 `build_known_only_teacher_bundle` 和上一轮 preflight/source identities 后确认，旧轮已使用 CIFAR-100 官方训练源中全部 60 个 known classes 的 30,000 张图（27,000 train + 3,000 selection）。只换 seed 或重切同一批图像无法产生 project-wide fresh-image role；CIFAR 官方 test 也已有大量历史发现/评估用途，不能直接称新的独立确认集。因此没有生成新 split/config 或启动训练。
+
+新增 [`CIFAR100_MC_DROPOUT_NEXT_REPLICATION_DESIGN_20261217.md`](CIFAR100_MC_DROPOUT_NEXT_REPLICATION_DESIGN_20261217.md)，把可做的两种问题分开：其一是在新训练 seed 下按每类 450/25/25 预留 fit/selection/diagnostic，诊断集不参与该轮选点，但只能称配方重复及 run-held-out 诊断，因图片旧轮已暴露而非独立图像确认；其二若需 fresh-image 确认，先取得覆盖 known classes、来源/标签可核验且未进入历史实验的外部图像，并声明其分布边界。当前建议先不启动 student KD；明天若负责人接受降级表述，可开服务器做 seed replication，否则先解决 fresh data 来源。此阶段只做源码/历史记录审计和设计记录，无训练、数据下载、代码改动或模型推理。
