@@ -11105,3 +11105,13 @@ Brier 0.5913/0.5549；MI 错误排序 AUROC 0.7979/0.8146，仍低于 max-softma
 记录。审计还明确两 seed 跨不同硬件/软件、当前不确定性不应晋级学生 KD、diagnostic ESS
 不是训练 batch 实际权重统计。详见
 [`CIFAR100_RECENT_WORK_AUDIT_20261217.md`](CIFAR100_RECENT_WORK_AUDIT_20261217.md)。
+
+### 2026-12-17：CIFAR-100 主结果可引用性筛选
+
+只读复算历史 Auto-K 配置与报告：1,394 个 Auto-K 配置中 480 个写出整数 K；其中 444 个满足显式 `joint_discovery=false`、固定 score、非 open-label 自动选分并具备完整检测/聚类字段。严格按 split、seed、score、selector、聚类方法、teacher 和非 KD 配置签名匹配 standard/uncertainty-KD，得到 53 个配对单元、41 对 checkpoint、32 个 split-seed 块。宏平均差值为：Auto-K 绝对误差 -0.078 类、ACC +0.23 pp、NMI -0.06 pp、ARI +0.35 pp、AUROC +0.04 pp、AUPR -0.01 pp、FPR95 -0.12 pp、未知拒绝率 -0.17 pp；方向不一致，不能支持稳定联合收益。结果与来源分层见 `CIFAR100_MAIN_RESULT_ELIGIBILITY_20261217.md`，复算 JSON 为 `analysis/auto_k_eligibility_inventory_20261217.json` 与 `analysis/auto_k_kd_pair_inventory_20261217.json`。本轮未访问图像/checkpoint、未训练、未改模型。
+
+### 2026-12-17：GCD 新方法文献筛查
+
+围绕候选覆盖/污染、K-free 新类表征和 known→novel 关系迁移检索并核验 FATE-GCD、CMS、SelEx、RPC、InfoSculpt、ImbaGCD。CMS 与 SelEx/RPC 的关键协议均存在验证标签选 K 或预先给定总类别数的冲突；InfoSculpt 的 mixed-pool CMI 已有先前范围审查；ImbaGCD 的长尾先验与当前 CIFAR 主问题不匹配。FATE-GCD 提供可借鉴的候选视图/聚类器交叉审计思想，但不是训练方法，且不重开已 sealed 的 Dogs final。形成 K-free known-prototype relation transfer 的待核验假设；需先和已有 relational KD、prototype/KNN、mixed-pool consistency 去重，并通过 known-only reliability gate；当前不改代码或训练。详见 `CIFAR100_GCD_METHOD_SEARCH_20261217.md`。公开 GitHub API 搜索触发 rate limit，CMS 结论沿用本地固定 revision 审计；未执行外部代码/访问项目图像、checkpoint 或标签。
+
+文献筛查后继续逐项审计本地 `alpha_relational_kd`、`alpha_rejection_relational_kd`、`alpha_discovery_known_consistency` 与 KNN/prototype discovery losses：前两者仅匹配已知 batch 内距离；known-consistency 在 mixed pool 上做置信门控 hard pseudo-label CE；KNN/prototype losses 是拒识边界目标，均未实现教师向 unlabeled 样本传递完整 `K_known` prototype-affinity/rank 向量。形式上存在新假设，但 teacher known-neighborhood quality 旧审计 seed 42/123/3407 均低于 CE，rank top-5 complementarity gate 0/3 通过；故当前关系向量迁移保留为理论候选，no-go 实现/训练，等待合格 teacher 信号，不在同一弱 teacher 上改名重跑。依据和筛查见 `CIFAR100_GCD_METHOD_SEARCH_20261217.md`。
