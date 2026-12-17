@@ -11069,3 +11069,17 @@ teacher runner 已按 accuracy-best checkpoint 恢复权重后执行三折 poole
 检查 `build_known_only_teacher_bundle` 和上一轮 preflight/source identities 后确认，旧轮已使用 CIFAR-100 官方训练源中全部 60 个 known classes 的 30,000 张图（27,000 train + 3,000 selection）。只换 seed 或重切同一批图像无法产生 project-wide fresh-image role；CIFAR 官方 test 也已有大量历史发现/评估用途，不能直接称新的独立确认集。因此没有生成新 split/config 或启动训练。
 
 新增 [`CIFAR100_MC_DROPOUT_NEXT_REPLICATION_DESIGN_20261217.md`](CIFAR100_MC_DROPOUT_NEXT_REPLICATION_DESIGN_20261217.md)，把可做的两种问题分开：其一是在新训练 seed 下按每类 450/25/25 预留 fit/selection/diagnostic，诊断集不参与该轮选点，但只能称配方重复及 run-held-out 诊断，因图片旧轮已暴露而非独立图像确认；其二若需 fresh-image 确认，先取得覆盖 known classes、来源/标签可核验且未进入历史实验的外部图像，并声明其分布边界。当前建议先不启动 student KD；明天若负责人接受降级表述，可开服务器做 seed replication，否则先解决 fresh data 来源。此阶段只做源码/历史记录审计和设计记录，无训练、数据下载、代码改动或模型推理。
+
+### 2026-12-17：seed2197 dropout replication 本地准备完成
+
+按上述边界，扩展 dropout pair runner 支持 `--replication-seed 2197`：导出独立 run root、
+seed2197 semantic-hard split，并启用 known train/selection/monitor 三角色；T0/T1 只在
+训练期 feature dropout 开关上不同。diagnostic 脚本改为在 monitor role 上评估，并校验
+其不参与 checkpoint 选点，同时记录 seed2197 known 类相对旧 pilot 的类别暴露关系。
+
+本地真实 CIFAR/GPU preflight 通过：train 27,000、selection 1,500、diagnostic 1,500，
+三角色两两不交，初始化和增强 batch 配对一致，`training_started=false`。seed2197 与旧
+known 类重叠 34/60，26 类在旧 pilot 中为 novel；尚未审计项目全部历史 runs，不能声称
+项目级 fresh data。专项测试 35 passed，代码、配置和交接文档已推送至
+`codex/wxy-3407-audit`，提交 `6802f32`。训练尚未开始；需要运行时先提醒负责人开
+AutoDL 服务器。
