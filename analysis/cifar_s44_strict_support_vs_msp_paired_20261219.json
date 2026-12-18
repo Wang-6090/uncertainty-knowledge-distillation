@@ -1,0 +1,90 @@
+{
+  "question": "Strict paired score-only comparison of max-softmax and known-support on CIFAR-100 seed 44",
+  "protocol": {
+    "checkpoint": "runs/rejection_boundary_epoch_control_s44_e4_baseline/student.pt",
+    "split": "splits/protocols/cifar100_60_40_semantic_isolated.json",
+    "seed": 44,
+    "eval_samples": 10000,
+    "matched_pool_size": 5400,
+    "matched_known_prior": 0.2,
+    "target_known_coverage": 0.95,
+    "calibration_policy": "known_val_known_coverage",
+    "calibration_subset_match": true,
+    "calibration_indices": {
+      "index_space": "base_dataset_positions",
+      "checkpoint_selection_index_count": 2045,
+      "threshold_calibration_index_count": 655,
+      "checkpoint_selection_indices_sha256": "538e882120cd940f30a5583deb5f0e08d9cdba3665890fe7551e8f1d9f3b2d2c",
+      "threshold_calibration_indices_sha256": "7ac83826e409b4d096b1906a3e61c79feb032588e794177624494032a7c4c9e6",
+      "overlap_count": 0,
+      "disjoint": true
+    },
+    "test_labels_used_for_calibration": false
+  },
+  "identity_checks": {
+    "true_known": true,
+    "raw_labels": true,
+    "true_label": true,
+    "feature_norm": true
+  },
+  "metrics": [
+    {
+      "metric": "auroc",
+      "max_softmax": 0.7547819583333334,
+      "known_support": 0.760225125,
+      "support_minus_msp": 0.005443166666666555
+    },
+    {
+      "metric": "aupr",
+      "max_softmax": 0.6391016926219673,
+      "known_support": 0.642662271376491,
+      "support_minus_msp": 0.0035605787545237577
+    },
+    {
+      "metric": "fpr95",
+      "max_softmax": 0.674,
+      "known_support": 0.6763333333333333,
+      "support_minus_msp": 0.0023333333333332984
+    },
+    {
+      "metric": "oscr",
+      "max_softmax": 0.60118575,
+      "known_support": 0.5827146249999999,
+      "support_minus_msp": -0.018471125000000033
+    },
+    {
+      "metric": "known_accept_rate",
+      "max_softmax": 0.9431666666666667,
+      "known_support": 0.9381666666666667,
+      "support_minus_msp": -0.0050000000000000044
+    },
+    {
+      "metric": "unknown_reject_rate",
+      "max_softmax": 0.23275,
+      "known_support": 0.23225,
+      "support_minus_msp": -0.0005000000000000004
+    },
+    {
+      "metric": "known_class_accuracy_after_accept",
+      "max_softmax": 0.7400600812864464,
+      "known_support": 0.7376088115118138,
+      "support_minus_msp": -0.002451269774632614
+    },
+    {
+      "metric": "known_class_accuracy_all_known",
+      "max_softmax": 0.7123333333333334,
+      "known_support": 0.715,
+      "support_minus_msp": 0.002666666666666595
+    }
+  ],
+  "candidate_counts": {
+    "max_softmax": 1272,
+    "known_support": 1300
+  },
+  "interpretation": "Support-distance is directionally better on AUROC/AUPR and unknown rejection by small margins, but OSCR and post-accept known accuracy are worse; this is not evidence for a training change or overall method win.",
+  "limitations": [
+    "Both arms reuse an existing student checkpoint and a previously opened CIFAR test pool; this is a paired score audit, not an independent confirmation set.",
+    "The support arm has score-specific feature construction and the max-softmax arm has no rejector training; only score mode is interpreted as the treatment.",
+    "No clustering was run in this score-only comparison."
+  ]
+}
