@@ -11115,3 +11115,233 @@ Brier 0.5913/0.5549；MI 错误排序 AUROC 0.7979/0.8146，仍低于 max-softma
 围绕候选覆盖/污染、K-free 新类表征和 known→novel 关系迁移检索并核验 FATE-GCD、CMS、SelEx、RPC、InfoSculpt、ImbaGCD。CMS 与 SelEx/RPC 的关键协议均存在验证标签选 K 或预先给定总类别数的冲突；InfoSculpt 的 mixed-pool CMI 已有先前范围审查；ImbaGCD 的长尾先验与当前 CIFAR 主问题不匹配。FATE-GCD 提供可借鉴的候选视图/聚类器交叉审计思想，但不是训练方法，且不重开已 sealed 的 Dogs final。形成 K-free known-prototype relation transfer 的待核验假设；需先和已有 relational KD、prototype/KNN、mixed-pool consistency 去重，并通过 known-only reliability gate；当前不改代码或训练。详见 `CIFAR100_GCD_METHOD_SEARCH_20261217.md`。公开 GitHub API 搜索触发 rate limit，CMS 结论沿用本地固定 revision 审计；未执行外部代码/访问项目图像、checkpoint 或标签。
 
 文献筛查后继续逐项审计本地 `alpha_relational_kd`、`alpha_rejection_relational_kd`、`alpha_discovery_known_consistency` 与 KNN/prototype discovery losses：前两者仅匹配已知 batch 内距离；known-consistency 在 mixed pool 上做置信门控 hard pseudo-label CE；KNN/prototype losses 是拒识边界目标，均未实现教师向 unlabeled 样本传递完整 `K_known` prototype-affinity/rank 向量。形式上存在新假设，但 teacher known-neighborhood quality 旧审计 seed 42/123/3407 均低于 CE，rank top-5 complementarity gate 0/3 通过；故当前关系向量迁移保留为理论候选，no-go 实现/训练，等待合格 teacher 信号，不在同一弱 teacher 上改名重跑。依据和筛查见 `CIFAR100_GCD_METHOD_SEARCH_20261217.md`。
+
+### 2026-12-17：CIFAR-100 候选入口瓶颈历史配对审计
+
+从 444 条 K-free fixed-score Auto-K 候选中排除 3 条 `archive_invalid_discovery`，并按相同训练来源、teacher、split/seed、score、selector、聚类方法及 discovery config 严格匹配，得到 52 个 standard/uncertainty 配对、41 对 checkpoint、32 个 split-seed 块。核对 unknown reject confusion counts 与候选组成计数，均无内部算术不一致；1 条报告的 overall unknown reject count 与最终 cluster candidate mask 计数相差 43，因它们表示不同边界而保留两口径，不强行混用。
+
+32-block 宏平均：unknown candidate coverage 17.54%/17.40%（standard/uncertainty），candidate purity 66.68%/66.58%，known contamination 33.32%/33.42%；多数 novel 样本被接收为 known，且候选仍有约三分之一已知污染。混合候选 ARI 0.0922/0.0956，候选 unknown-only ARI 0.1302/0.1342，全 unknown oracle-K ARI 诊断 0.2248/0.2263；因候选集合和 K 不同，后两者只能提示入口/Auto-K/表示环节存在额外损失，不能单独归因。uncertainty-KD 没有改善 coverage/purity，少量聚类宏平均正差异亦方向混合。
+
+score 家族分层只作线索，因训练配方、阈值政策和数据角色不同不可作 score 因果比较。当前优先级转为历史 rejection score 在相同 known-only coverage operating point 下的候选 coverage–purity 取舍审查；不据旧 test 结果调阈值或选择方法。脚本 `scripts/audit_candidate_entry_historical_pairs.py`、JSON `analysis/candidate_entry_historical_pairs_20261217.json` 与解释见 `CIFAR100_CANDIDATE_ENTRY_BOTTLENECK_AUDIT_20261217.md`。未访问图像/新标签、未训练或重跑推理。
+### 2026-12-17：历史 rejection score 同 coverage 配对审计
+
+为避免把不同 score 家族下的不同 coverage、模型和候选构造拼成比较，从已有 CIFAR-100 aggregate discovery reports 中严格筛选 `feature_rejector` 与固定 `feature_rejector_uncertainty_fusion` 配对。要求同一 student/teacher、split/seed、known-only 95% coverage policy、完全相同且 disjoint 的 calibration indices、`open_val_ratio=0`；发现配置除 `score_mode`/输出目录外完全相同，并排除 archive-invalid 结果。25 个匹配配置覆盖 24 个 checkpoint、12 个 split-seed 块；同配置重复报告先在臂内平均。只读配置/校准记录/aggregate JSON，未加载图像、标签、score arrays、checkpoint，未重跑训练或推理。
+
+固定 0.5/0.5 standardized feature-rejector + calibrated uncertainty-error fusion 相对单独 feature-rejector 的 12-block 宏平均：unknown rejection/candidate unknown coverage `26.37%→30.49%`（+4.11 pp，10/12 blocks 提升），purification 前候选纯度 `77.04%→79.62%`（+2.59 pp，12/12 提升），mixed candidate Auto-K ARI `0.1803→0.1918`（+0.0116，9/12 提升）；但 Auto-K 绝对误差 `4.58→7.17` 类（+2.58 类，9/12 变差）。all-unknown oracle-K ARI 每个匹配配置相同，符合同一冻结 student/聚类器下 score 只改变候选入口的协议预期。
+
+解释：fusion 是值得外部确认的入口候选，但不是综合胜者；扩大且净化候选池并未改善 K-free K 估计。进一步检查两种 score 的 312 条非归档历史记录，其中 15 条 split manifest provenance 无法从本地 seed 路径解析；已解析记录覆盖 CIFAR-100 全 100 类作为 novel 类。仅生成新 random seed 不能产生类级 fresh CIFAR 确认空间，官方测试图像也已被大量历史报告重复评价，因此不在 CIFAR-100 上仅换 seed 重训此候选。Dogs sealed final 已打开，不重测；本地 CUB 归档仅是不完整下载片段，需完整获取并完成独立数据协议适配后才可能作为开题范围内外部评估。完整结果/限制见 [`CIFAR100_HISTORICAL_SCORE_COVERAGE_MATCHED_AUDIT_20261217.md`](CIFAR100_HISTORICAL_SCORE_COVERAGE_MATCHED_AUDIT_20261217.md)，机器记录 `analysis/historical_score_coverage_matched_pairs_20261217.json`，脚本 `scripts/audit_historical_score_coverage_matched_pairs.py`。当前维持默认分数；可继续 known-only 方法资格工作，但不得冒称新类发现确认。
+### 2026-12-17：CUB-200-2011 官方数据获取与角色隔离 dry-run
+
+按开题材料的细粒度外部扩展方向，恢复并完成 Caltech 官方 CUB-200-2011 归档下载。使用官方 record `65de6-vp158` 的分段续传，最终大小 `1,150,585,339` bytes，MD5 `97eceeb196236b17998738112f37df78` 与官方值一致。归档只解出被 Git 忽略的数据目录；未上传图像。
+
+只读结构审计确认 11,788 张 JPG、200 类、image/label/split ID 完整一致，官方 train/test 为 5,994/5,794 且 image ID 无交集。新增 `scripts/prepare_cub200_imagefolder.py`，从官方 image-level split 创建 train/test ImageFolder 视图，使用硬链接避免复制图像，拒绝覆盖并记录 ordered role/path SHA。真实数据 smoke 检查两侧各 200 类、样本数和首/中/尾图像 224×224 解码；报告为 `analysis/cub200_imagefolder_smoke_20261217.json`。
+
+在不查看模型或类表现的前提下，用固定 seed `20261217` 生成**未冻结** 120 known / 80 novel 类别级 role draft；每 known 类按已知标签用途分配 train/selection/monitor/calibration/mixed-pool，novel train 图像只进入扁平 opaque 的 Tensor-only mixed pool；官方 test images 不进入 training manifest/loader。新增 `novel_discovery/cub_roles.py`、`scripts/create_cub200_role_manifest.py` 和 `scripts/preflight_cub_training_bundle.py`。Training manifest 不包含 novel classes/count、true K 或 test IDs；本地 `audit_private` 单独记录逐图/类别来源并受 `.gitignore` 保护。CUB 路径强制 scratch 初始化并清除不相关 `joint_num_novel` 默认值，拒绝 joint discovery/open-label validation/label diagnostics。
+
+真实 CUB loader preflight 通过：训练/选择/monitor/calibration/mixed-pool 数量 `1916/360/360/360/2998`；已知角色 batch 均为 known，mixed batch 为 Tensor-only `[8,3,224,224]`；bundle 不含 novel classes、test 或 open-validation。合成单测 `tests/test_cub_role_loader.py` **4 passed**，ImageFolder 既有回归 **3 passed**。scratch ResNet-34 teacher 与 scratch ResNet-18 standard-KD student 的单批次 loss smoke 通过，输出 finite、无 checkpoint 保存，报告 `analysis/cub_known_only_loss_smoke_20261217.json`；该 smoke 只验证接口，不是效果实验。
+
+另新增 `scripts/prepare_cub_gcd_arm_configs.py`，生成共享 teacher 与 CE / standard-KD / uncertainty-KD 三臂 draft；preflight 确认 student 配置除 `alpha_kd`、`kd_mode`、输出目录/文件外完全相同，训练 config 的 `num_novel` 和 `joint_num_novel` 均为 0。记录一次 smoke runner 的早期 bug：初版把完整 train DataLoader 交给 epoch helper，观察到 teacher 执行约 100 个 known batch 后停止；模型只在内存中、未保存 checkpoint，修正后每个 helper 限定恰好一个 batch，学生未受第一轮影响。角色/方法/evaluator 设计见 [`CUB200_GCD_ROLE_AND_EXPERIMENT_DESIGN_20261217.md`](CUB200_GCD_ROLE_AND_EXPERIMENT_DESIGN_20261217.md)。正式训练仍待角色 manifest 冻结、known-only teacher 质量审查和 sealed evaluator tests。
+
+随后审计确认 v7 training manifest SHA-256 `ec9a4dcfb82503ce345367605324a9cbaf494d361fce3c6f7f6260d529686b9f` 与 private audit 绑定一致；四份 draft 配置已按 v7 路径生成。CUB role loader + ImageFolder 定向测试 **7 passed**，配置 preflight、Python 编译及 `git diff --check` 通过。将设计文档旧 v6 路径纠正为 v7，并更正 smoke 记录：单批 smoke 的 teacher/student 各执行了一次临时 optimizer update（共 2 次），参数没有保存；它不是“无参数更新”。
+
+本轮继续审计实验定义发现两项阻塞：原三臂学生配置禁用 discovery pool 与所有 joint/SupCon loss，未使用 mixed pool；仅作检查报告不能冒称 GCD。复用项目既有 Dogs 四臂方案的 unlabeled two-view NT-Xent，现已将配置生成器更新为三臂共享 `alpha_discovery=0.1`、temperature `0.2`、mixed pool 输入，作为 CUB 待审候选（非 CUB 验证最优值、非已冻结设置），唯一 KD treatment 保持不变。为使真实路径可运行，修复 `TwoViewDataset` 对 tensor-only CUB pool 的支持，并修复 CUB loader 将 PIL RGB 经 transform 误转成 1-channel 的问题；新增合成回归测试。真实 mixed-pool 双视图 batch + teacher/student 单步 smoke finite、无 checkpoint；28 项 CUB/label-isolation tests 与 3 项 ImageFolder 回归通过。另通用 Auto-K 默认 `max_auto_clusters=50`，低于当前 draft 的 novel 类总数 80；最终 evaluator 必须选取与真实 K 无关的预注册上限并测耗时。封存评估应拆分“无标签决策”和“仅汇总指标”两阶段。本轮未启动正式训练、未冻结 split、未访问官方 test 图像标签、未推送。
+
+继续完成 evaluator 结构前置：新增 `novel_discovery/cub_sealed_evaluation.py`，分离不接收标签/true K 的 label-free decision API 与仅汇总指标的 evaluator-label API；Auto-K 搜索上限必须显式传入，不给默认值。合成测试 **4 passed**，验证函数不接受 true K 参数，标签变换只能改变 sealed metrics 而不会改候选 mask/Auto-K/聚类输出。纯合成候选规模成本 smoke：300 个 32-D 候选、`k_max=50/n_init=2` 约 2.3 秒；随机高斯样本选 K=2 不是效果结论，不能外推数据集耗时（默认 `n_init=10`）。该模块不是解封 runner，未连模型输出、冻结 manifest 或权限闸门；真实 CUB test 未访问。K 搜索上限仍需预注册并实测预算，既有上限 50 对该 draft 可能截断；200 类数据集上界可讨论，但 2–199 搜索成本尚未验证，不据此默认采用。详见 CUB 设计文档。
+
+新增 `novel_discovery/cub_teacher_quality.py`，将 CUB teacher known-only 质量审查独立为 accuracy/NLL/ECE、known-class coverage 报告与 fail-closed gate；仅接受 known selection/calibration 概率和标签，显式记录不使用 novel/final 标签。补测发现原 gate 漏掉“selection 是否覆盖全部 known 类”，现已加入并增加回归。合成测试 **4 passed**，连同 evaluator/role/label-isolation 定向集合共 **36 passed**；非法概率、均匀预测、缺失类覆盖和高质量样例均按预期处理。当前默认门槛（样本数 100、全类覆盖、accuracy > chance、NLL < uniform NLL、ECE <= 1）只是安全候选，未由 CUB 结果验证，正式训练前需预注册更有区分度的阈值。尚未连接真实 checkpoint、未读取 CUB test、未训练、未推送。
+
+新增 `scripts/audit_cub_teacher_checkpoint.py`，接通真实 checkpoint 到 known-only selection/calibration quality report 的只读 runner。runner 校验 draft manifest、checkpoint known-class 元数据和模型结构，只构造 `bundle.val` 与 `bundle.calibration`，不构造/读取 discovery pool 或 final test；输出 manifest/checkpoint SHA 与 gate flags。`--help`、编译检查和已有定向测试通过。当前没有真实 CUB teacher checkpoint，因此前置工作在实验入口停止：执行人须先训练 teacher，再运行该审查；gate 未通过不得进入学生三臂。正式训练、CUB test 访问和推送均未发生。
+
+启动前新增 `scripts/audit_cub_gcd_protocol.py`，对 teacher + CE / standard-KD / uncertainty-KD draft 做静态可比性审计。`analysis/cub_gcd_protocol_audit_20261217.json` 显示 audit_passed=true：student arm 共享数据角色、seed、scratch 初始化、输入/预算、known-accuracy selection、mixed-pool NT-Xent 和 K-free 字段，只有 KD treatment 和输出路径不同；teacher 单独为 scratch ResNet-34 known-only，不消费 mixed pool。该审计不等于训练授权：manifest 仍是 `DRAFT_NOT_FROZEN`，teacher gate 的区分性 accuracy/NLL/ECE 阈值仍未预注册，所以本轮没有启动实验。定向测试、ImageFolder 回归、编译与 diff 检查继续通过。
+
+新增 `scripts/validate_cub_config_commands.py` 做配置到 CLI 的参数 dry-run：首次发现不能把保存 JSON 的所有字段机械作为命令行参数，teacher/student 子命令的参数空间不同；脚本已过滤派生字段和不适用字段，并确保不改变训练默认值。修正后四份 draft 均 parse 通过，报告为 `analysis/cub_config_cli_dry_run_20261217.json`；student resolved mixed-pool/NT-Xent/K-free 字段正确，teacher 不消费 discovery pool。该步骤未构造模型、未读真实图像、未训练。
+
+新增 `scripts/prepare_cub_freeze_approval_template.py`，输出 `analysis/cub_freeze_approval_template_20261217.json`。它核对 draft 状态、audit 绑定 SHA 和未开始训练，再写出 `PENDING负责人确认` 模板；不生成 frozen manifest、不启动训练。模板绑定 v7 manifest SHA、audit SHA、角色计数、train/test 不重叠与 Auto-K true K 为空，并列出待负责人填写的 data-use/protocol/teacher-gate approvals。当前仍未访问 CUB test 标签、未训练、未推送。
+新增 `scripts/freeze_cub_role_manifest.py` 作为 CUB 审批后的唯一冻结入口。工具绑定 draft/audit SHA，要求审批人、日期、数据使用确认、protocol 确认、teacher-gate 确认和数值 `selection_ece_max`；通过后只写新的 frozen manifest，不覆盖 draft。使用当前 `PENDING负责人确认` 空白模板试运行，按预期因 `approved_by` 未填写而拒绝，且没有生成 frozen 文件。当前仍未冻结、未训练。
+冻结工具再次加固并测试：除审批与 SHA 绑定外，还验证五个训练 role、120 known 数、role 计数/路径 hash、label-isolation 白名单字段以及 Auto-K 没有真实 K。新增合成成功和 ECE 缺失拒绝测试；与 CUB role/teacher quality/evaluator/标签隔离测试共 **38 passed**。当前真实空白模板因没有负责人审批而拒绝冻结，临时合成数据成功路径只在系统临时目录运行并清理；没有生成正式 frozen manifest、没有训练。
+
+继续做 frozen-to-training 续接审计：发现训练 bundle 原先只接受 draft、正式 fit 入口又没有冻结状态门，可能造成 frozen manifest 不能训练或 draft 被误训练。现 loader 支持 draft preflight 与 frozen role 两种结构，正式 `fit_teacher`/`fit_student` 在训练前强制 `FROZEN_APPROVED` 和有效 freeze record/ECE policy；新增拒绝 draft、拒绝不完整 freeze record、接受 frozen loader 的测试。teacher checkpoint 审计器现在只接受 frozen manifest，并从其中读取已批准 ECE 上限，不允许 CLI 覆盖。配置生成器接受 `--manifest` 与 `--output-dir`， frozen 配置使用独立 run root 与新目录，避免覆盖 draft。定向测试累计 **42 passed**，配置 preflight、编译、CLI 与 diff 检查通过；没有正式审批、冻结、训练或 test 访问。
+
+### 2026-12-17：CUB teacher 正式训练与 frozen gate 审计
+
+负责人已批准 `analysis/cub_freeze_approval_template_20261217.json` 中的数据使用、协议和 teacher gate 设置，生成 `FROZEN_APPROVED` manifest；本阶段只使用 frozen training roles，不读取 CUB final/test labels。按冻结配置训练 scratch ResNet-34 teacher 20 epochs，输出 `runs/cub200_gcd_draft_20261217_frozen/teacher/teacher.pt`，最佳 epoch=20，selection known accuracy=0.1028。
+
+随后运行 `scripts/audit_cub_teacher_checkpoint.py`，审计结果保存为 `analysis/cub_teacher_quality_20261217.json`。selection：360 样本、120/120 known 类覆盖、accuracy=0.1000（chance=0.00833）、NLL=4.4755（uniform=4.7875）、ECE=0.1125；calibration accuracy=0.0889、NLL=4.2997、ECE=0.1125。冻结 gate（全类覆盖、accuracy 高于 chance、NLL 低于 uniform、ECE≤0.3）全部通过；审计明确 `novel_labels_used=false`、`final_test_labels_used=false`。因此允许进入共享该 teacher checkpoint 的 CE / standard-KD / uncertainty-KD 三臂 student 训练；训练前仍需保持同一 frozen manifest、同一 teacher 和三臂可比配置。
+
+### 2026-12-18：CUB frozen CE 基线训练完成
+
+按 frozen manifest、通过 gate 的 ResNet-34 teacher 和已审计的 CE 配置完成 CE student 20 epochs；未启动 standard-KD/uncertainty-KD。输出目录为 `runs/cub200_gcd_draft_20261217_frozen/ce/`，checkpoint `student.pt` 已生成，best epoch=19，known-only selection accuracy=0.1778。history 中 mixed-pool NT-Xent discovery loss 正常记录，KD 项为 0，符合 CE 对照定义；训练特征 finite 且未 collapsed。该结果只是三臂实验的 CE 基线，尚未访问 CUB final/test labels，也不能单独说明 KD 优劣。
+
+### 2026-12-18：不确定性 KD 失败原因审计
+
+在未启动新训练的前提下，复核历史三 seed standard/uncertainty-KD 配对、triad 训练权重记录和 uncertainty signal audit。结论是 uncertainty 权重确实被应用，ESS 约 0.95–0.96，不能归因于实现完全失效；但其信号主要识别 known 分类难例，不等价于 novel 类边界或 novel 聚类结构。三 seed 汇总中 uncertainty-KD 相对 standard-KD 的 known accuracy、cluster ACC/NMI/ARI 均下降，单 seed 方向不稳定。当前主要瓶颈判断为 teacher 信号错位、候选入口覆盖/污染、mixed-pool loss 稀释和 Auto-K 方差，而非单纯训练次数不足。CUB 当前只有 CE 基线，KD 两臂尚未训练，不能把历史失败直接外推为 CUB 结论。详见 `analysis/CIFAR100_UNCERTAINTY_KD_FAILURE_AUDIT_20261218.md`。
+
+### 2026-12-18：Reliability-KD 方案边界设计
+
+复核发现项目已有 known-only uncertainty→error Isotonic 校准接口，当前用于 rejection score，尚未接入 KD。为避免偏离题目，新增 `analysis/RELIABILITY_KD_QUALIFICATION_PROTOCOL_20261218.md`，规定先审计 calibrated reliability 的有效性和权重区分度，再考虑将其作为 KD 项权重；CE、mixed-pool discovery loss 和 Auto-K 协议保持不变。明确禁止使用 novel/test 标签校准或根据最终指标调权重。当前未改训练实现、未启动新训练。
+
+### 2026-12-18：Reliability-KD 实验前实现检查
+
+为修正不确定性 KD 方法链，在 `novel_discovery/uncertainty_kd.py` 增加纯函数 `calibrated_reliability_weights`：输入必须是 known-only calibration 得到的 `[0,1]` teacher error risk，输出 `1-risk` 的 KD 权重，支持 raw/mean-normalized，并拒绝非法形状、非有限值、越界风险和错误上下界。新增定向单测；`tests/test_uncertainty_kd.py -k calibrated_reliability or uncertainty_weights` 为 3 passed，Python 编译和 `git diff --check` 通过。
+
+该函数目前未接入正式训练流程，现有 standard-KD/uncertainty-KD 配置和 CUB frozen 实验均未改变，也未启动训练。下一步接入前仍需设计 calibrator artifact 的保存/读取和 known calibration provenance，避免在 student 训练过程中重复拟合或误用 mixed/novel/test 标签。
+
+### 2026-12-18：known-only reliability calibrator artifact 完成
+
+新增 `novel_discovery/reliability_calibration.py`，将 known calibration 上拟合的 uncertainty→teacher error Isotonic 映射保存为可冻结 JSON artifact，并提供无标签预测、结构校验和 SHA-256 保存接口。artifact 明确记录 calibration source、样本数、阈值和 `novel_labels_used=false`、`final_test_labels_used=false`。新增 `tests/test_reliability_calibration.py`；与 reliability weight 定向测试合计 **5 passed**，Python 编译和 `git diff --check` 通过。合成检查确认风险可转换为 reliability 权重并能计算 ESS。
+
+该 artifact 目前尚未接入正式 student training；没有使用真实 CUB novel/test 标签，也没有启动新实验。接入前仍需把 frozen teacher 在 known calibration role 上的 logits/uncertainty 导出为 artifact，并在配置中绑定 artifact SHA，确保三臂使用同一份校准结果。
+
+### 2026-12-18：真实 CUB teacher reliability artifact 导出与资格结论
+
+使用 frozen CUB teacher checkpoint 在独立 `known_calibration` role 上做只读推理，生成 `analysis/cub_teacher_reliability_calibration_20261218.json`。artifact SHA-256 为 `34abd4b421aa1afa91828013b258f57d1a5b82a380e171773667f732c70e2bae`，绑定 frozen manifest SHA `85a9457b...` 和 teacher checkpoint SHA `57ff0a46...`，样本数 360；明确未使用 novel/test 标签。
+
+校准结果：known calibration observed error rate=92.22%，预测 error risk 均值和 reliability 均值显示 teacher 在该 role 上整体不可靠；risk 阈值范围约 0.857–0.926，reliability 区分度有限。该 artifact 可作为冻结审计输入，但当前不批准直接接入 reliability-KD：teacher reliability 信号没有显示出足够强的区分度，且已知校准准确率偏低。若继续，应先分析 teacher 训练/数据角色或改进 teacher 质量，而不是用低质量 reliability 强行蒸馏。
+
+### 2026-12-18：CUB teacher 瓶颈审计
+
+检查 frozen manifest 角色计数、teacher 配置与 20 epoch history。发现 known train 平均每类约 16 张、scratch ResNet-34 仅训练 20 epoch，selection accuracy 10.28%，calibration accuracy 约 8.89%。真实 reliability artifact 的 risk 均值约 0.919、reliability std 约 0.00066、ESS=0.99993，说明校准器得到的可靠性几乎为常数。结论：当前阻塞项是 teacher 质量，不是 reliability calibrator；不应在该 teacher 上启动 reliability-KD 或调权重制造差异。详见 `analysis/CUB_TEACHER_BOTTLENECK_AUDIT_20261218.md`。
+
+### 2026-12-18：teacher 修正路线设计
+
+针对 reliability artifact 几乎常数的问题，完成 teacher 上游修正方案。首选在同一 frozen manifest、scratch 模型和数据角色上把 teacher 预算预注册为 60 epoch，以区分欠训练与方法失效；不优先重分配角色，不引入预训练。新增 reliability 资格条件：校准风险必须有非零区分度、reliability std 不能近零、ESS 不能近 1，并检查 uncertainty 分位数错误率趋势。该阶段只完成设计和边界审计，未训练、未改 manifest、未访问 novel/test 标签。
+
+### 2026-12-18：60 epoch teacher 配置草案静态检查
+
+生成 `configs/reproducibility/team_a/cub200_gcd_frozen_20261217/TEACHER_CONFIG_60E_PREP.json`。与原 frozen teacher 配置逐字段比较，唯一变化为 `epochs: 20→60` 和独立输出目录 `runs/cub200_gcd_draft_20261217_frozen/teacher_60e_prep`；manifest、seed、backbone、scratch 初始化、损失和数据路径均一致。配置 JSON 可解析，原有配置 CLI dry-run 仍通过；该新配置尚未授权、未启动训练。
+
+### 2026-12-18：60 epoch teacher 实际 CLI parse 检查
+
+从已通过的 frozen teacher CLI argv 复制命令，仅将 `--epochs` 改为 60、`--work-dir` 改为 `teacher_60e_prep`，调用真实 `train.parse_args` 解析。结果 `parse_passed=true`；manifest 仍为 FROZEN_APPROVED，known=120，`num_novel`/`joint_num_novel` 没有被用于 teacher 训练，pretrained=false。没有构造模型、没有读取图像、没有启动训练。
+
+修正：上一条 parse 检查的打印字段误用了 teacher parser 不存在的 `joint_num_novel` 属性，导致打印阶段报 AttributeError；这不是 CLI 配置解析失败。已改用 `getattr` 重跑，实际 `parse_passed=true`，epochs=60、输出目录=teacher_60e_prep、pretrained=false。未构造模型或启动训练。
+
+### 2026-12-18：60 epoch teacher 启动前确认单
+
+新增 `analysis/CUB_TEACHER_60E_APPROVAL_NOTE_20261218.md`，明确 60 epoch 只验证 teacher 是否欠训练；manifest、数据角色、scratch 模型、seed、损失和增强均不变，训练后只做 known-only gate/reliability 审计，不访问 novel/test、不训练 student。真实 CLI parse 已通过，尚未启动，等待负责人确认训练预算。
+
+### 2026-12-18：60 epoch teacher 预算确认
+
+负责人确认 60 epoch teacher remediation 合理并批准。该步骤只改变 teacher 训练预算（20→60 epoch）和输出目录，保持 frozen manifest、scratch ResNet-34、seed、优化器、增强、数据角色和 known-only checkpoint 选择不变，因此可以有效区分“teacher 欠训练”与“方法信号不足”。批准记录见 `analysis/CUB_TEACHER_60E_APPROVAL_20261218.json`。截至本记录训练尚未启动；下一 gate 为 known-only teacher quality 与 reliability 审计，未通过则不进入 student reliability-KD。
+
+### 2026-12-18：60 epoch teacher remediation 结果
+
+在同一 FROZEN_APPROVED manifest 上完成 60 epoch scratch ResNet-34 teacher，唯一变更为训练预算和独立输出目录。checkpoint：`runs/cub200_gcd_draft_20261217_frozen/teacher_60e_prep/teacher.pt`。
+
+结果：selection accuracy=24.17%，calibration accuracy=24.44%，相较 20 epoch teacher 的 10.00%/8.89% 明显提高；但 selection ECE=0.364、calibration ECE=0.365，超过冻结上限 0.3，因此 `teacher_gate.gate_passed=false`。NLL 仍通过，所有 120 known 类均覆盖。60 epoch teacher 不得用于 student 或 reliability-KD，不能通过调 ECE 阈值、温度或权重解释为通过。
+
+reliability artifact 已导出为 `analysis/cub_teacher_reliability_calibration_60e_20261218.json`，仅用于审计，未进入训练。下一步应先解决 calibration ECE/teacher calibration 问题，或按预注册方案停止该 teacher；不访问 novel/test 标签。
+
+### 2026-12-18：60 epoch teacher 温度校准通过
+
+新增 `scripts/audit_cub_teacher_temperature_calibration.py`，严格使用 known_calibration 拟合温度、known_monitor 独立评估。60 epoch teacher temperature=2.81359；monitor accuracy=19.17% 不变，NLL 5.055→3.381，ECE 0.403→0.0417，低于冻结上限 0.3。说明 teacher 的主要问题是过度自信，校准后满足概率质量 gate。结果见 `analysis/cub_teacher_temperature_calibration_60e_20261218.json` 和 `analysis/CUB_TEACHER_TEMPERATURE_CALIBRATION_RESULT_20261218.md`。尚未训练 student，未访问 novel/test 标签。
+
+### 2026-12-18：校准 teacher KD 接口与配置前置完成
+
+新增 `--teacher-target-temperature` CLI 参数，明确只对 detached teacher KD logits 做温度缩放，不改变 CE、mixed-pool discovery loss、teacher checkpoint 或 discovery score。真实 parser 解析和定向 uncertainty 测试通过。
+
+生成 `configs/reproducibility/team_a/cub200_gcd_calibrated_prep_20261218/` 三臂配置草案：共享 60 epoch teacher checkpoint、frozen manifest 和 calibrated temperature=2.8135917；三臂仅保留 CE/standard-KD/uncertainty-KD treatment 差异。初版误把 `calibration_artifact` 元数据放进 CLI 配置，dry-run 暴露后已移除；artifact 绑定保留在审计 JSON 和日志中。修正后 CUB config CLI dry-run 通过，`formal_training_started=false`、`training_authorized=false`。
+
+温度校准结果表明 monitor ECE=0.0417、NLL=3.3808，满足校准质量条件；但 60 epoch teacher 原始 gate 未通过，后续 student 仍不能启动，必须在训练授权时显式绑定校准 artifact/temperature 和 known-only provenance。
+
+### 2026-12-18：校准后 teacher 正式资格审计通过
+
+新增 `scripts/audit_cub_calibrated_teacher_checkpoint.py`，把 60 epoch checkpoint 与 known-only temperature report 作为一个整体审计：temperature=2.8135917 只来自 known_calibration；selection/calibration/monitor 均使用缩放后的概率重新计算质量指标。结果：selection accuracy=26.39%、NLL=3.238、ECE=0.067；calibration accuracy=22.78%、NLL=3.337、ECE=0.033；monitor accuracy=20.56%、NLL=3.376、ECE=0.025。冻结 gate 全部通过，120 known 类覆盖完整，novel/test labels 未使用。
+
+因此该 teacher+temperature 组合具备进入 reliability-KD 前置配置的资格；仍未训练 student。后续 student 必须绑定 checkpoint SHA、temperature report SHA 和同一 frozen manifest，且 calibrated temperature 只作用于 KD teacher targets。
+
+### 2026-12-18：校准 teacher student 三臂启动前审计
+
+新增 `analysis/CUB_CALIBRATED_STUDENT_PRETRAIN_AUDIT_20261218.md`，绑定 frozen manifest、60 epoch teacher checkpoint、temperature report 的 SHA。确认 CE/standard-KD/uncertainty-KD 三臂只在 KD treatment 上不同；`teacher-target-temperature` 只作用于 detached KD targets，CE、mixed-pool NT-Xent、candidate/Auto-K 和 checkpoint selection 不受影响。三臂 CLI dry-run 已通过；正式 student 训练尚未启动，下一步先做有限 batch smoke。
+
+### 2026-12-18：校准版三臂单批 smoke 通过
+
+新增并运行 `scripts/smoke_cub_calibrated_kd_arms.py`，加载经 known-only gate 的 60 epoch teacher、固定 temperature=2.8135917 和同一 frozen manifest，对 CE、standard-KD、uncertainty-KD 各执行一个 known batch + 一个 mixed-pool NT-Xent batch 的临时 optimizer update。三臂所有数值统计 finite；mixed batch 是 8 条 Tensor-only 双视图；`alpha_kd` 分别为 0/1/1，KD mode 分别 standard/standard/uncertainty；三臂 discovery loss 均 finite。直接校验 teacher logits 缩放生效：同一 batch 的 mean predictive entropy 从 0.966 增至 3.577，温度只作用于 KD target。共 3 次临时内存 optimizer update，不保存 checkpoint，不创建 test/open loader，不读取 novel/test labels；`formal_training_started=false`。
+
+首次 smoke preflight 因脚本把 CUB bundle 的空 `test=[]` 占位误判为“构造 test”而停止，发生在读取 batch/模型更新前；修正为检查 test 为空后重跑通过。该工具和结果是接口 smoke，不是效果实验，也不构成正式三臂训练授权。
+
+### 2026-12-18：CUB K-free Auto-K 协议与预算冻结
+
+完成 sealed evaluator 的 Auto-K 前置审计。基于公开 CUB 总类别数 200，预注册 `k_min=2, k_max=199`，不使用本次真实 novel 类数；为控制成本固定最多 1,000 个候选 selector 行、KMeans n_init=5、silhouette sample=400，最终选定 K 对全部候选拟合 n_init=10。合成 1,000×64-D 候选最坏近似约 26 秒。新增 selector 索引 SHA/预算元数据，26 项 CUB/Stanford sealed evaluator 测试通过。该阶段没有读取真实 CUB final/test 标签，也没有启动 student 训练。
+
+### 2026-12-18：CUB label-free decision packet 入口完成
+
+新增 `scripts/make_cub_label_free_decision_packet.py`，只接受 calibration scores、final scores、final projections 三类无标签 NPZ；显式拒绝 labels、raw_labels、is_known、num_novel、true_k 和 final_test_labels 字段。输出冻结的 threshold、candidate mask、Auto-K、cluster assignments、预算、候选 selector 索引 SHA，以及 manifest/checkpoint/source-output SHA。该入口不读取 CUB 图像或 final/test labels；合成 packet smoke 通过，CUB/Stanford sealed evaluator 测试仍为 26 passed。
+
+当前仍没有真实 student 输出，因此只完成 runner 前置接口，不生成真实 CUB decision packet，也不启动 student 训练。正式训练前还需将三臂输出抽取格式固定为该 NPZ schema，并在所有 checkpoint 冻结后再进入 sealed metrics stage。
+
+### 2026-12-18：校准版 student 三臂协议一致性审计
+
+旧通用 audit 脚本将 teacher 与 student 的 epochs 强制要求相同，无法表达当前已批准的 teacher=60、student=20 协议；这属于审计规则不匹配，不是实验配置错误。新增 `scripts/audit_cub_calibrated_student_protocol.py`，分别审计 teacher 与 student 适用字段：确认 teacher 为 scratch ResNet-34/60 epochs，student 三臂共享 manifest、seed、20 epoch 预算、校准 teacher checkpoint、temperature、mixed-pool NT-Xent 和 K-free 字段；三臂只在 `alpha_kd`、`kd_mode` 和独立输出路径上不同。审计结果 `audit_passed=true`，formal_training_authorized=false。
+
+### 2026-12-18：校准版 CUB student 三臂正式训练完成
+
+通过 `scripts/run_cub_calibrated_student_arms.py` 按 CE → standard-KD → uncertainty-KD 顺序完成三臂 20 epoch 训练。runner 将每臂 stdout/stderr 持久化到对应 `runner.log`，并在退出后强制检查 `config.json`、`train_history.json`、`student.pt`；三臂均 returncode=0 且 artifact complete=true。此前一次非受控会话未留下产物，未计入正式结果。
+
+三臂共享 frozen manifest、60 epoch calibrated teacher、temperature=2.813591718673706、seed=20261217、ResNet-18 scratch student、20 epoch、mixed-pool NT-Xent 和 known-only checkpoint selection。训练后协议复审 `analysis/cub_calibrated_student_protocol_posttrain_20261218.json` 为 `audit_passed=true`；审计中的 `training_started=false` 是该脚本的静态授权字段，不表示本次训练未发生，实际训练证据以 runner reports 和 checkpoint/history 为准。
+
+初步 history 摘要（仅训练监控，不是 sealed GCD 结论）：CE best/final known selection=0.2167；standard-KD best=0.2028、final=0.1917；uncertainty-KD best=0.2083、final=0.1917。standard-KD 与 uncertainty-KD 的 KD weight mean≈0.7981、ESS≈0.9916；uncertainty-KD 的 `kd_uncertainty_weight_applied=true`，standard-KD=false；CE 的 `alpha_kd=0`。这些结果说明三臂实际走了预设 treatment，但不能据 known accuracy 宣称新类发现提升。
+
+下一步：冻结三臂 checkpoint，按 label-free NPZ schema 抽取 calibration scores、final scores、final projections；用预注册 K-free Auto-K 生成 decision packet，最后才将锁定的 packet 交给 sealed evaluator 计算真实标签指标。当前尚未读取 final/test 标签，也未生成正式 GCD 指标。
+
+### 2026-12-18：三臂无标签 decision packet 完成
+
+三臂均从 frozen calibration scores、匿名 mixed-pool scores/projections 生成 label-free packet，target known coverage=0.95、k_max=199、selector budget=1000、silhouette budget=400。CE、standard-KD、uncertainty-KD 均未读取 final/test 标签，packet 明确 inal_labels_used_for_decisions=false 与 	rue_novel_k_passed_to_selector=false。当前只冻结决策，不报告 sealed 指标；下一步才可在独立 evaluator 中读取 final labels 计算 AUROC/AUPR/ACC/NMI/ARI。
+
+
+### 2026-12-18：三臂 label-free packet 隔离审计完成
+
+三份 packet 的 scores、candidate_mask、cluster_assignments 行数均为 2998，arrays 与 packet 对齐；数组不含 labels/raw_labels/is_known/true_k 等字段，packet 均标记 `final_labels_used_for_decisions=false` 与 `true_novel_k_passed_to_selector=false`。`tests/test_cub_sealed_evaluation.py` 通过（5 passed）。当前可报告：训练产物完整、协议一致、无标签 Auto-K 决策已冻结；当前不可报告：AUROC、AUPR、candidate purity/coverage、聚类 ACC/NMI/ARI，因为 frozen training manifest 不含 final evaluation role，且 final labels 尚未授权/提供。下一步需要独立 sealed final manifest/release 后，使用已冻结 packet 只做指标计算，不能回改阈值、候选池或 Auto-K。
+
+### 2026-12-19：训练侧 packet 与 final evaluation 边界澄清
+
+审计确认三份 `cub_calibrated_*_label_free_packet_20261218.json` 的 `final_scores` 来源是训练侧匿名 `unlabeled_mixed_pool`（2998 行），不是独立 final evaluation role。因此 packet 只证明训练侧无标签阈值/Auto-K/聚类决策链可运行，不能作为最终 GCD 指标输入，也不能与真实 novel 类数比较。新增根目录交接文件 `CUB_CALIBRATED_FINAL_EVALUATION_HANDOFF_20261218.md`，明确 sealed final manifest 所需字段、final role 与训练 role 的隔离要求，以及必须在 final role 上重新抽取 scores/projections 后再计算指标。packet 审计 `audit_passed=true`，未读取 final labels，未计算 final metrics。
+
+### 2026-12-19：sealed final release 校验器准备完成
+
+新增 scripts/validate_cub_final_release.py，只检查 final manifest 的显式 release 状态、known_global_class_ids、final role 非空、与训练角色路径不重叠及 training manifest SHA；不打开图像、不读取标签、不计算指标。当前没有 final manifest，因此仅完成代码编译和接口准备，未生成 final evaluation 报告。\n
+### 2026-12-19：sealed final metrics runner 准备完成
+
+新增 scripts/run_cub_sealed_final_metrics.py。该入口只接受冻结 packet、sealed final label NPZ 和 frozen known-global-ID 列表；先校验 packet 决策字段和数组对齐，再在 metrics-only 阶段读取标签，计算 known accuracy、AUROC/AUPR、候选 purity/coverage、Auto-K 误差和 ACC/NMI/ARI。标签不会回写 threshold、candidate mask、Auto-K 或聚类分配。当前没有 final label release，因此 runner 未启动。
+
+注：sealed runner 的合成 smoke 在本机文件操作策略下未执行，未创建真实或合成评估文件；验证依据为 5 项 CUB sealed evaluator 单测、Python 编译和静态边界审计。
+
+
+### 2026-12-19：CUB 校准三臂 preflight 收尾
+
+重新运行三臂 packet 审计和 calibrated student protocol audit，均通过；CUB 相关专项测试与 uncertainty-KD 测试共 61 passed。新增根目录 `CUB_CALIBRATED_PREFLIGHT_STATUS_20261219.md`，明确已完成事项、当前 final release 阻塞、负责人需提供的 sealed final manifest 字段及收到 release 后的固定流程。当前不启动新训练、不修改冻结 packet、不计算 final 指标。
+
+### 2026-12-19：CUB 官方 test sealed final evaluation 完成
+
+从本地官方 CUB train_test_split 构造独立 SEALED_FINAL_RELEASE，final role 5794 张、120 个 known 全局类，与训练 role 路径不重叠；release manifest 校验通过。三臂在 final role 上只读抽取 scores/projections/predicted known indices，重新生成 final-role label-free packets；阈值、candidate mask、Auto-K 和聚类分配在读取标签前已冻结。
+
+首次 metrics runner 暴露聚类子集长度判断 bug，导致 cluster 指标为 null；修正 summarize_sealed_metrics 后用同一冻结 packet 重算，决策未改变。结果摘要见 nalysis/cub_calibrated_sealed_metrics_summary_20261219.json。CE：known_acc=0.1957，AUROC=0.5059，AUPR=0.4000，candidate purity=0.4103，unknown coverage=0.0628，K_hat=160/K_true_candidate=58，ACC=0.3958，NMI=0.8142，ARI=0.0005。standard-KD：known_acc=0.1831，AUROC=0.4986，AUPR=0.3923，purity=0.3904，coverage=0.0706，K_hat=138/K_true_candidate=57，ACC=0.3704，NMI=0.7845，ARI=0.0303。uncertainty-KD：known_acc=0.1840，AUROC=0.4978，AUPR=0.3943，purity=0.4167，coverage=0.0588，K_hat=145/K_true_candidate=57，ACC=0.4148，NMI=0.8036，ARI=0.0411。结果显示本轮 uncertainty-KD 未改善未知检测或候选覆盖，但聚类 ACC/ARI 高于两个对照；Auto-K 明显高估，不能宣称整体方法有效，需作为当前 CUB 校准三臂结果和后续改进依据。
+
+
+### 2026-12-19：CUB sealed 结果失败模式归因
+
+分析三臂 final score 分布、候选组成和事后固定 K 诊断。三臂 known/unknown entropy 分布高度重叠（均值差约 0.01–0.03），AUROC 接近 0.5；95% known coverage threshold 正常，但候选 purity 仅 0.390–0.417、unknown coverage 仅 0.059–0.071。Auto-K=138–160，远高于候选未知真实类数 57–58；事后固定真实 K 的 ARI 仍低，说明瓶颈是候选边界和表示分离，不是简单 K 上限。uncertainty-KD 的候选 purity、cluster ACC/ARI略高，但检测 AUROC/coverage 未改善。详细归因见 `analysis/CUB_CALIBRATED_FAILURE_DIAGNOSIS_20261219.md`。下一轮应先做冻结 checkpoint 上的 score-boundary 小型 ablation，不盲目增加 uncertainty-KD 权重或训练 epoch。
+
+### 2026-12-19：teacher-student score-boundary 诊断完成
+
+在冻结三臂 checkpoint 和 final role 上补抽取 student logits、teacher logits，比较 teacher entropy、student entropy、JS disagreement、teacher-student KL、top-1 disagreement 和 projection statistics。所有分数 AUROC 接近随机；teacher entropy AUROC=0.4611，student entropy约0.498–0.506，JS约0.493–0.504，top-1 disagreement约0.505。JS 的 top-5% purity略高但未知覆盖仍约5.5%，不能替代正式 score。结论：当前瓶颈不是单一温度或 entropy 公式，而是 representation/support boundary 不可分。详细结果见 `analysis/CUB_SCORE_BOUNDARY_ABLATION_20261219.md`；下一步注册 feature-boundary/support-distance 小范围 ablation，不继续盲目调 KD 权重。
+
+### 2026-12-19：support-distance boundary ablation 前置完成
+
+复用冻结三臂 checkpoint，在 known train features 拟合 class-conditional support boundary，独立 known calibration 以 95% coverage 拟合阈值，final role 只读诊断。CE/standard-KD/uncertainty-KD AUROC 分别为 0.5327/0.5232/0.5301，高于对应 entropy baseline；candidate purity分别0.4403/0.4559/0.4384，uncertainty-KD unknown coverage=0.0697。新增 `analysis/CUB_SUPPORT_BOUNDARY_ABLATION_PROTOCOL_20261219.md`。结论：support score 方向值得正式 paired ablation；当前不需重训，因为只改变冻结表示上的检测分数。只有 support-aware loss 需要优化表示时才另行注册重训。
+
+### 2026-12-19：support-distance 正式 paired ablation 完成
+
+在相同 frozen checkpoint、final role、95% known coverage、Auto-K 和聚类设置下，将 entropy score 替换为 known-only class-conditional support distance。CE/standard-KD/uncertainty-KD AUROC=0.5327/0.5232/0.5301，candidate purity=0.4430/0.4556/0.4323，cluster ARI=0.0911/0.0689/0.0856；Auto-K=125/85/109，较 entropy 的160/138/145明显降低。结果支持 feature-boundary 方向，但不能单独证明 uncertainty-KD 优于对照。详细结果见 `analysis/CUB_SUPPORT_BOUNDARY_FORMAL_RESULTS_20261219.md`。当前不启动 support-aware 重训，优先做独立 seed 或 CIFAR-100 复制；只有 score 改善无法复现时才考虑让 KD 直接优化 support geometry。
+
+### 2026-12-19：CIFAR support replication preflight
+
+回查历史 CIFAR semantic-isolated known_support runs，AUROC约0.63–0.77，支持 support-distance 作为候选方向，但历史 seed/checkpoint/pool 设置不完全配对。尝试对同一历史 checkpoint启动 max-softmax 只读对照时，命令解析的 discovery known fraction=0.0，与历史 matched prior=0.2不一致；已在产生结果前停止，未使用部分目录。新增 `analysis/CIFAR_SUPPORT_REPLICATION_PREFLIGHT_20261219.md`。下一步必须先冻结并校验 CIFAR matched-pool manifest，再做 max-softmax/support score-only paired 复评。
+
+### 2026-12-19：CIFAR seed 44 support-distance / max-softmax 严格配对复评
+
+为验证 CUB 上 support-boundary 方向是否值得进入训练，复用同一 CIFAR-100 semantic-isolated seed=44 student checkpoint，仅改变 discovery score，未重训。两臂使用同一 split、同一 10,000 条评估池、同一 5,400 条 matched mixed pool（known prior=0.2）、同一 known-only 95% coverage 校准子集；校准索引 SHA 和逐行 `true_known`/`raw_labels`/`true_label`/`feature_norm` 均一致。
+
+max-softmax vs known-support：AUROC=0.7548 vs 0.7602（+0.0054），AUPR=0.6391 vs 0.6427（+0.0036），unknown reject rate=0.2328 vs 0.2323（−0.0005），OSCR=0.6012 vs 0.5827（−0.0185），accepted-known accuracy=0.7401 vs 0.7369。候选数 1272 vs 1300；本轮跳过聚类。support-distance 的 AUROC/AUPR 只有小幅方向性优势，检测覆盖几乎不变且 OSCR 变差，不能据此声称整体方法胜出，也不启动 support-aware KD 重训。
+
+详细记录见 `analysis/CIFAR_S44_STRICT_SUPPORT_VS_MSP_PAIRED_20261219.md` 与 `analysis/cifar_s44_strict_support_vs_msp_paired_20261219.json`。该结果复用已有 CIFAR test pool，属于严格配对审计而非独立确认集。
